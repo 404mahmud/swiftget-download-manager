@@ -37,6 +37,7 @@
 - [What it can't do](#what-it-cant-do)
 - [Privacy and permissions](#privacy-and-permissions)
 - [For developers](#for-developers)
+- [Licence](#licence)
 
 ## What it does
 
@@ -322,3 +323,7 @@ GitHub then builds `SwiftGet.zip` and publishes the release. It stops if the tag
 - **Live adverts** encoded differently from the programme can't go in the same MP4, so their picture is left out.
 - **Live `.ts` recordings** keep the stream's own clock, so length and seeking can be wrong after a pause or an advert.
 - **Saving directly to a folder:** progress is saved about once a minute, and less often for large files. A crash in a long recording can lose many minutes.
+
+## Licence
+
+[MIT](LICENSE). You are free to use, change and share this project, as long as you keep the copyright notice.
