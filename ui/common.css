@@ -51,6 +51,7 @@ input[type=text], input[type=number], input[type=time], input[type=url], select,
 }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .muted { color: var(--fg2); }
+.credit { margin: 0; text-align: center; font-size: 11px; color: var(--fg2); }
 .err { color: var(--err); }
 .ok { color: var(--ok); }
 .bar { height: 8px; background: var(--bar-bg); border-radius: 4px; overflow: hidden; }
