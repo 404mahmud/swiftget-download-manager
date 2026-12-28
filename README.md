@@ -1,0 +1,1 @@
+# swiftget-download-manager
