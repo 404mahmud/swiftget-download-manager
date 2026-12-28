@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Download file info</title>
+<link rel="icon" href="icons/icon32.png">
+<link rel="stylesheet" href="ui/common.css">
+<style>
+  body { padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; min-height: 100vh; }
+  h1 { font-size: 15px; margin: 0 0 4px; display: flex; align-items: center; gap: 8px; }
+  h1 .icon { color: var(--accent); width: 22px; height: 22px; }
+  .row { display: grid; grid-template-columns: 92px 1fr; gap: 10px; align-items: center; }
+  .row > label { color: var(--fg2); }
+  .inline { display: flex; gap: 8px; }
+  .inline select { width: 150px; flex: none; }
+  .info { display: grid; grid-template-columns: 92px 1fr; gap: 4px 10px; padding: 10px 12px; background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; }
+  .info span:nth-child(odd) { color: var(--fg2); }
+  .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: auto; padding-top: 6px; }
+  .actions .left { margin-right: auto; }
+  .note { font-size: 12px; color: var(--warn); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1 id="title"></h1>
+<div class="row"><label for="url">URL</label><input type="url" id="url" placeholder="https://example.com/file.zip" spellcheck="false"></div>
+<div class="row" id="quality-row" hidden><label for="quality">Quality</label><select id="quality"></select></div>
+<div class="row" id="audio-row" hidden><label for="audio">Audio</label><select id="audio"></select></div>
+<div class="row" id="subs-row" hidden><label for="subs">Subtitles</label><select id="subs"></select></div>
+<div class="row" id="live-row" hidden><label for="live-from">Live stream</label>
+  <div class="inline"><select id="live-from" aria-label="Where to start"></select><select id="live-limit" aria-label="When to stop"></select></div>
+</div>
+<div class="row"><label for="category">Category</label>
+  <div class="inline"><select id="category"></select><input type="text" id="filename" placeholder="File name" spellcheck="false"></div>
+</div>
+<div class="row"><label for="connections">Connections</label>
+  <div class="inline"><select id="connections"></select><input type="text" id="description" placeholder="Description (optional)"></div>
+</div>
+<div class="info">
+  <span>Save to</span><span id="saveto" class="ellipsis"></span>
+  <span>File size</span><span id="size">—</span>
+  <span>Resumable</span><span id="resumable">—</span>
+</div>
+<div class="note" id="note" hidden></div>
+<div class="actions">
+  <button class="left" id="later">Download later</button>
+  <button id="cancel">Cancel</button>
+  <button class="primary" id="start">Start download</button>
+</div>
+<script type="module" src="ui/dialog.js"></script>
+</body>
+</html>

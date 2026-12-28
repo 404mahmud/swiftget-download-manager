@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Download progress</title>
+<link rel="icon" href="icons/icon32.png">
+<link rel="stylesheet" href="ui/common.css">
+<style>
+  body { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; min-height: 100vh; }
+  h1 { font-size: 15px; margin: 0; display: flex; gap: 8px; align-items: center; }
+  h1 .icon { color: var(--accent); width: 22px; height: 22px; }
+  .url { font-size: 12px; color: var(--fg2); word-break: break-all; max-height: 3.2em; overflow: hidden; }
+  dl { display: grid; grid-template-columns: 130px 1fr; gap: 5px 10px; margin: 0; }
+  dt { color: var(--fg2); }
+  dd { margin: 0; font-weight: 500; }
+  .big { height: 16px; border-radius: 8px; }
+  canvas { width: 100%; height: 22px; border-radius: 4px; display: block; background: var(--bar-bg); }
+  .seg-title { display: flex; justify-content: space-between; font-size: 12px; color: var(--fg2); margin-bottom: 4px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { color: var(--fg2); font-weight: 600; background: var(--bg2); position: sticky; top: 0; }
+  .conns { max-height: 150px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+  .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: auto; }
+  .actions .left { margin-right: auto; }
+  .done-box { text-align: center; padding: 10px 0 0; }
+  .done-box .check { width: 54px; height: 54px; color: var(--ok); }
+  .done-box .fname { font-size: 15px; font-weight: 600; word-break: break-all; margin: 6px 0; }
+  .done-box .path { font-size: 12px; color: var(--fg2); word-break: break-all; }
+  label.chk { display: flex; gap: 6px; align-items: center; color: var(--fg2); font-size: 12px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="active">
+  <h1><span id="ico"></span><span id="name" class="ellipsis"></span></h1>
+  <div class="url" id="url"></div>
+</div>
+<div id="details-view">
+  <dl>
+    <dt>Status</dt><dd id="status"></dd>
+    <dt>File size</dt><dd id="size"></dd>
+    <dt>Downloaded</dt><dd id="downloaded"></dd>
+    <dt>Transfer rate</dt><dd id="speed"></dd>
+    <dt>Time left</dt><dd id="eta"></dd>
+    <dt>Resume capability</dt><dd id="resume"></dd>
+  </dl>
+</div>
+<div id="bar-wrap"><div class="bar big" id="bar"><i></i></div></div>
+<div id="segments-view">
+  <div class="seg-title"><span id="seg-label">Connections</span><span id="seg-count"></span></div>
+  <canvas id="map" height="22"></canvas>
+  <div class="conns" id="conns-wrap" style="margin-top:8px">
+    <table><thead><tr><th>#</th><th>Range</th><th>Downloaded</th><th>Info</th></tr></thead><tbody id="conns"></tbody></table>
+  </div>
+</div>
+<div class="done-box" id="done" hidden>
+  <svg class="check" viewBox="0 0 24 24"><path fill="currentColor" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-2 15-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/></svg>
+  <div><b id="done-title">Download complete</b></div>
+  <div class="fname" id="done-name"></div>
+  <div class="path" id="done-path"></div>
+  <div class="muted" id="done-size" style="margin-top:4px"></div>
+  <div class="muted" id="done-note"></div>
+</div>
+<div class="actions" id="actions-active">
+  <button class="left" id="toggle">Hide details</button>
+  <button id="pause">Pause</button>
+  <button id="finish" class="primary" hidden>Stop and save</button>
+  <button id="cancel">Cancel</button>
+</div>
+<div class="actions" id="actions-done" hidden>
+  <label class="chk left"><input type="checkbox" id="noshow"> Don't show this again</label>
+  <button id="open" class="primary">Open</button>
+  <button id="folder">Open folder</button>
+  <button id="close">Close</button>
+</div>
+<script type="module" src="ui/progress.js"></script>
+</body>
+</html>

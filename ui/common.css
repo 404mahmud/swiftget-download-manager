@@ -1,0 +1,70 @@
+:root {
+  --bg: #ffffff;
+  --bg2: #f6f8fb;
+  --bg3: #eceff4;
+  --fg: #1f2328;
+  --fg2: #5b6470;
+  --border: #d9dee6;
+  --accent: #1a73e8;
+  --accent-hover: #1765cc;
+  --accent-soft: #e3eefd;
+  --ok: #188038;
+  --warn: #b06000;
+  --err: #c5221f;
+  --sel: #d2e3fc;
+  --bar-bg: #e3e7ed;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1f2125;
+    --bg2: #26292e;
+    --bg3: #2f333a;
+    --fg: #e8eaed;
+    --fg2: #9aa0a6;
+    --border: #3c4048;
+    --accent: #8ab4f8;
+    --accent-hover: #aecbfa;
+    --accent-soft: #2b3a52;
+    --ok: #81c995;
+    --warn: #fdd663;
+    --err: #f28b82;
+    --sel: #36486a;
+    --bar-bg: #3a3e46;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+button {
+  font: inherit; color: var(--fg); background: var(--bg2); border: 1px solid var(--border);
+  border-radius: 6px; padding: 6px 14px; cursor: pointer;
+}
+button:hover:not(:disabled) { background: var(--bg3); }
+button:disabled { opacity: .45; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+@media (prefers-color-scheme: dark) { button.primary { color: #10213d; } }
+button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+input[type=text], input[type=number], input[type=time], input[type=url], select, textarea {
+  font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--border);
+  border-radius: 6px; padding: 6px 8px; width: 100%;
+}
+input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.muted { color: var(--fg2); }
+.err { color: var(--err); }
+.ok { color: var(--ok); }
+.bar { height: 8px; background: var(--bar-bg); border-radius: 4px; overflow: hidden; }
+.bar > i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .3s; }
+.bar.done > i { background: var(--ok); }
+.bar.paused > i { background: var(--warn); }
+.bar.error > i { background: var(--err); }
+.bar.indet > i { width: 30% !important; animation: indet 1.2s infinite linear; }
+@keyframes indet { from { margin-left: -30%; } to { margin-left: 100%; } }
+.icon { width: 18px; height: 18px; fill: currentColor; flex: none; }
+.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.switch { position: relative; display: inline-block; width: 34px; height: 20px; flex: none; }
+.switch input { opacity: 0; width: 0; height: 0; }
+.switch span { position: absolute; inset: 0; background: var(--bar-bg); border-radius: 10px; cursor: pointer; transition: .2s; }
+.switch span::before { content: ""; position: absolute; width: 14px; height: 14px; left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: .2s; }
+.switch input:checked + span { background: var(--accent); }
+.switch input:checked + span::before { transform: translateX(14px); }

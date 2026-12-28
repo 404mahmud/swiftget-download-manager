@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="ui/common.css">
+<style>
+  body { width: 380px; }
+  header { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--border); background: var(--bg2); }
+  header img { width: 24px; height: 24px; }
+  header b { font-size: 14px; flex: 1; }
+  header label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg2); cursor: pointer; }
+  section { padding: 10px 14px; border-bottom: 1px solid var(--border); }
+  h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--fg2); margin: 0 0 8px; display: flex; justify-content: space-between; }
+  h2 a { text-transform: none; letter-spacing: 0; color: var(--accent); cursor: pointer; }
+  .item { display: flex; gap: 10px; align-items: center; padding: 6px 0; }
+  .item + .item { border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+  .item .meta { flex: 1; min-width: 0; }
+  .item .t { font-weight: 500; }
+  .item .s { font-size: 11px; color: var(--fg2); }
+  .item .bar { height: 4px; margin-top: 4px; }
+  .item button { padding: 4px 10px; font-size: 12px; }
+  .icon-btn { padding: 4px !important; display: flex; background: transparent; border: 0; }
+  .icon-btn .icon { width: 18px; height: 18px; color: var(--fg2); }
+  .empty { color: var(--fg2); font-size: 12px; padding: 4px 0; }
+  #log { max-height: 260px; overflow: auto; font-size: 11px; border: 1px solid var(--border); border-radius: 6px; }
+  #log .row { padding: 5px 8px; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+  #log .row:last-child { border-bottom: 0; }
+  #log .d { font-weight: 600; }
+  #log .d.add { color: var(--ok); }
+  #log .d.skip { color: var(--warn); }
+  #log .u { color: var(--fg2); word-break: break-all; }
+  footer { display: flex; gap: 6px; padding: 10px 14px; }
+  footer button { flex: 1; display: flex; gap: 6px; align-items: center; justify-content: center; }
+  footer .icon { width: 16px; height: 16px; }
+</style>
+</head>
+<body>
+<header>
+  <img src="icons/icon32.png" alt="">
+  <b>SwiftGet</b>
+  <label title="Take over downloads that match your file types">Capture <span class="switch"><input type="checkbox" id="capture"><span></span></span></label>
+</header>
+<section>
+  <h2><span>Media on this page</span><span><a id="show-log">Detection log</a> <a id="clear-media" hidden>· Clear</a></span></h2>
+  <div id="media"></div>
+  <div id="log" hidden></div>
+</section>
+<section>
+  <h2><span>Downloads</span></h2>
+  <div id="active"></div>
+</section>
+<footer>
+  <button id="manager" class="primary"></button>
+  <button id="add"></button>
+  <button id="opts"></button>
+</footer>
+<script type="module" src="ui/popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SwiftGet Options</title>
+<link rel="icon" href="icons/icon32.png">
+<link rel="stylesheet" href="ui/common.css">
+<style>
+  body { background: var(--bg2); }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 20px 60px; }
+  h1 { font-size: 20px; display: flex; gap: 10px; align-items: center; margin: 0 0 18px; }
+  h1 img { width: 32px; height: 32px; }
+  .card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 6px 18px; margin-bottom: 16px; }
+  .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--fg2); margin: 12px 0 4px; }
+  .opt { display: flex; gap: 16px; align-items: center; justify-content: space-between; padding: 11px 0; border-top: 1px solid var(--border); }
+  .card h2 + .opt { border-top: 0; }
+  .opt .txt { flex: 1; }
+  .opt .txt small { display: block; color: var(--fg2); margin-top: 2px; }
+  .opt input[type=number] { width: 110px; }
+  .opt input[type=time] { width: 130px; }
+  .opt.col { flex-direction: column; align-items: stretch; gap: 6px; }
+  textarea { min-height: 80px; resize: vertical; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+  .days { display: flex; gap: 4px; flex-wrap: wrap; }
+  .days label { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 12px; width: 34px; }
+  .bar-actions { position: sticky; bottom: 0; display: flex; gap: 8px; justify-content: flex-end; align-items: center; padding: 12px 0; background: var(--bg2); }
+  #saved { color: var(--ok); margin-right: auto; opacity: 0; transition: opacity .3s; }
+</style>
+</head>
+<body>
+<main>
+  <h1><img src="icons/icon48.png" alt="">SwiftGet Options</h1>
+
+  <div class="card">
+    <h2>Download capture</h2>
+    <label class="opt"><span class="txt">Take over browser downloads<small>Downloads of the file types below are handed to SwiftGet. Hold Alt while clicking a link to skip.</small></span><span class="switch"><input type="checkbox" data-k="capture"><span></span></span></label>
+    <div class="opt col"><span class="txt">File types to capture<small>Extensions separated by spaces. * and ? wildcards are allowed (e.g. R0*).</small></span><textarea data-k="fileTypes"></textarea></div>
+    <label class="opt"><span class="txt">Don't capture files smaller than (KB)<small>0 captures any size.</small></span><input type="number" min="0" data-k="minSizeKB"></label>
+    <div class="opt col"><span class="txt">Never capture downloads from these sites<small>Domains separated by spaces or new lines, e.g. drive.google.com</small></span><textarea data-k="excludedSites"></textarea></div>
+  </div>
+
+  <div class="card">
+    <h2>Windows & notifications</h2>
+    <label class="opt"><span class="txt">Show the "Download file info" dialog before starting</span><span class="switch"><input type="checkbox" data-k="showDialog"><span></span></span></label>
+    <label class="opt"><span class="txt">Show the progress window when a download starts</span><span class="switch"><input type="checkbox" data-k="showProgress"><span></span></span></label>
+    <label class="opt"><span class="txt">Show the "Download complete" window</span><span class="switch"><input type="checkbox" data-k="showComplete"><span></span></span></label>
+    <label class="opt"><span class="txt">Desktop notifications</span><span class="switch"><input type="checkbox" data-k="notify"><span></span></span></label>
+  </div>
+
+  <div class="card">
+    <h2>Connection</h2>
+    <label class="opt"><span class="txt">Connections per download<small>Files are split into this many parts that download at the same time (1–32).</small></span><input type="number" min="1" max="32" data-k="connections"></label>
+    <label class="opt"><span class="txt">Maximum simultaneous downloads<small>Extra downloads wait in the queue.</small></span><input type="number" min="1" max="20" data-k="maxActive"></label>
+    <label class="opt"><span class="txt">Speed limit (KB/s)<small>0 means unlimited. Applies to all downloads together.</small></span><input type="number" min="0" data-k="speedLimitKB"></label>
+    <label class="opt"><span class="txt">Retries per connection</span><input type="number" min="0" max="50" data-k="retries"></label>
+  </div>
+
+  <div class="card" id="scheduler">
+    <h2>Scheduler</h2>
+    <label class="opt"><span class="txt">Start the queue at a set time<small>Starts everything you added with "Download later". Chrome must be open and the computer awake.</small><small id="sched-state"></small></span><span class="switch"><input type="checkbox" data-k="schedule"><span></span></span></label>
+    <label class="opt"><span class="txt">Start at</span><input type="time" data-k="schedStart" required></label>
+    <div class="opt"><label class="txt" for="sched-stop">Stop at<small>Unfinished downloads go back to the queue and continue next time. Downloads you started yourself keep running.</small></label><input type="time" id="sched-stop" data-k="schedStop" required><label class="switch"><input type="checkbox" data-k="schedStopOn" aria-label="Use a stop time"><span></span></label></div>
+    <div class="opt"><span class="txt">On these days<small>The day the queue starts.</small></span><span class="days" id="sched-days"></span></div>
+    <label class="opt"><span class="txt">Keep the computer awake while scheduled downloads or live recordings run</span><span class="switch"><input type="checkbox" data-k="schedAwake"><span></span></span></label>
+  </div>
+
+  <div class="card">
+    <h2>Saving</h2>
+    <div class="opt"><span class="txt">Save directly to a folder (no temporary copy)
+      <small>Writes each file straight into a folder you pick, so a download only needs its own size in free space. Otherwise files are assembled in browser storage and then copied to Chrome's Downloads folder, which briefly needs about twice the space.</small>
+      <small id="folder-state"></small></span>
+      <span style="display:flex;gap:8px;align-items:center"><button id="pick-folder">Choose folder…</button><button id="grant-folder" hidden>Grant access</button><span class="switch"><input type="checkbox" id="direct-toggle"><span></span></span></span></div>
+    <label class="opt"><span class="txt">Save into category folders<small>e.g. Downloads/Video, Downloads/Compressed. Uses Chrome's download folder.</small></span><span class="switch"><input type="checkbox" data-k="categoryFolders"><span></span></span></label>
+  </div>
+
+  <div class="card">
+    <h2>Video grabber</h2>
+    <label class="opt"><span class="txt">Detect video and audio on web pages</span><span class="switch"><input type="checkbox" data-k="grabber"><span></span></span></label>
+    <label class="opt"><span class="txt">Show the "Download video" button over players</span><span class="switch"><input type="checkbox" data-k="grabberButton"><span></span></span></label>
+    <label class="opt"><span class="txt">Ignore media files smaller than (KB)</span><input type="number" min="0" data-k="grabberMinKB"></label>
+    <label class="opt"><span class="txt">Check up to this many unlabelled responses per page for hidden playlists</span><input type="number" min="0" max="500" data-k="sniffPerPage"></label>
+    <label class="opt"><span class="txt">Only check responses smaller than (KB)</span><input type="number" min="16" data-k="sniffMaxKB"></label>
+    <label class="opt"><span class="txt">Also save subtitles from streams (.vtt next to the video)</span><span class="switch"><input type="checkbox" data-k="subtitles"><span></span></span></label>
+  </div>
+
+  <div class="bar-actions">
+    <span id="saved">Saved</span>
+    <button id="reset">Restore defaults</button>
+    <button id="save" class="primary">Save</button>
+  </div>
+</main>
+<script type="module" src="ui/options.js"></script>
+</body>
+</html>
