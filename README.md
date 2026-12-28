@@ -56,17 +56,17 @@ Everything runs inside Chrome. There is no separate program to install.
 
 You need Google Chrome 116 or newer on a computer. SwiftGet isn't in the Chrome Web Store, so you add it by hand. It takes about a minute.
 
-1. **Download it.** At the top of this page, click the green **Code** button, then **Download ZIP**.
+1. **Download it:** [**SwiftGet.zip**](https://github.com/404mahmud/swiftget-download-manager/releases/latest/download/SwiftGet.zip) (latest version). Older versions are on the [Releases page](https://github.com/404mahmud/swiftget-download-manager/releases).
 2. **Unzip it** into a folder you will keep, for example `Documents\SwiftGet`. Chrome runs the extension from this folder, so don't move or delete it later.
 3. **Open the extensions page.** Type `chrome://extensions` in Chrome's address bar and press Enter.
 4. **Turn on Developer mode** with the switch at the top right.
-5. **Click Load unpacked** and select the unzipped folder: the one with the file `manifest.json` in it.
+5. **Click Load unpacked** and select the unzipped `SwiftGet` folder: the one with the file `manifest.json` in it.
 6. **Pin it.** Click the puzzle-piece icon next to the address bar, then the pin next to SwiftGet.
 
 <details>
 <summary><b>How to update or remove it</b></summary>
 
-- **Update:** download the ZIP again and copy its files over the ones in your SwiftGet folder. Then open `chrome://extensions` and click the reload arrow on SwiftGet's card.
+- **Update:** download the latest [SwiftGet.zip](https://github.com/404mahmud/swiftget-download-manager/releases/latest/download/SwiftGet.zip) and copy its files over the ones in your SwiftGet folder. Then open `chrome://extensions` and click the reload arrow on SwiftGet's card.
 - **Remove:** open `chrome://extensions` and click **Remove** on SwiftGet's card. Files you have already downloaded stay where they are.
 
 </details>
@@ -263,6 +263,7 @@ SwiftGet is plain JavaScript (Manifest V3), with no build step and no dependenci
 | `*.html`, `ui/` | The popup, manager, options, download, progress and link list windows |
 | `tests/` | Automated tests |
 | `tools/make_icons.py` | Draws the icons |
+| `.github/` | Builds and publishes a release |
 
 </details>
 
@@ -292,6 +293,22 @@ This runs every offline test against local servers. To test against real servers
 ```
 node tests/live-sites.mjs <this folder> <temp folder>
 ```
+
+</details>
+
+<details>
+<summary><b>Publishing a new version</b></summary>
+
+1. Change `version` in `manifest.json`, for example to `1.1.0`, and commit it.
+2. Optionally, write the release notes in `.github/release-notes/v1.1.0.md`. Without that file, GitHub writes a list of changes.
+3. Push a tag with the same number:
+
+```
+git tag v1.1.0
+git push origin main v1.1.0
+```
+
+GitHub then builds `SwiftGet.zip` and publishes the release. It stops if the tag and `manifest.json` don't match.
 
 </details>
 
