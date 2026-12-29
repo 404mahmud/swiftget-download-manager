@@ -6,7 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { launch, sleep } from './harness.mjs';
-const [EXT, WORK, ONLY] = process.argv.slice(2); // ONLY: run just the steps whose name contains this
+const [EXT, WORK, ONLY] = process.argv.slice(2); // ONLY: a pattern; run just the steps whose name matches
 const mp4 = await import(pathToFileURL(EXT + '/lib/mp4.js').href);
 let failures = 0;
 const check = (n, ok, x = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} ${n} ${x}`); if (!ok) failures++; };
@@ -29,7 +29,7 @@ try {
   await ui({ cmd: 'setSettings', settings: { showDialog: false, showProgress: false, showComplete: false, notify: false, minSizeKB: 1 } });
   const wait = async (id, s = 90) => { let r; for (let i = 0; i < s * 2; i++) { r = (await ui({ cmd: 'get', id })).rec; if (['completed', 'error'].includes(r.status)) break; await sleep(500); } return r; };
   const add = async info => (await ui({ cmd: 'add', info, start: true })).id;
-  const step = async (name, fn) => { if (ONLY && !name.includes(ONLY)) return; try { await fn(); } catch (e) { check(name, false, e.message.split('\n')[0]); } };
+  const step = async (name, fn) => { if (ONLY && !new RegExp(ONLY).test(name)) return; try { await fn(); } catch (e) { check(name, false, e.message.split('\n')[0]); } };
   const play = await h.open(`${local}/`);
   const playback = async file => {
     outputs.f = file;
@@ -78,7 +78,7 @@ try {
     const r = await wait(await add({ url, type, filename: label.replace(/\W+/g, '-') + '.mp4', nameLocked: true, ...pick(p) }), 150);
     if (r.status !== 'completed') return check(`${label}: downloads`, false, r.error || `${r.status} ${r.hls.done}/${r.hls.total}`);
     check(`${label}: downloads`, true, `${r.filename}, ${r.size} bytes, joined ${r.hls.joined}, subs ${(r.subtitles || []).length}`);
-    if (r.filename.endsWith('.mp4')) {
+    if (/\.(mp4|webm)$/.test(r.filename)) {
       const pb = await playback(r.localPath);
       check(`${label}: plays with sound, seeks`, pb.w > 0 && pb.t > 1 && pb.audio > 0 && pb.seek > pb.dur / 3, JSON.stringify(pb));
     } else {
@@ -97,6 +97,7 @@ try {
   const shaka = 'https://storage.googleapis.com/shaka-demo-assets/';
   const low = p => { const v = p.videos.filter(x => /mp4/.test(x.mimeType)); return { videoRep: v[v.length - 1].id }; };
   await stream('Shaka DASH', shaka + 'angel-one/dash.mpd', 'dash', p => ({ ...low(p), subChoice: 'all' }));
+  await stream('Shaka WebM', shaka + 'angel-one/dash.mpd', 'dash', p => { const v = p.videos.filter(x => /webm/.test(x.mimeType)); return { videoRep: v[v.length - 1].id }; });
   await stream('Akamai DASH', 'https://dash.akamaized.net/akamai/bbb_30fps/bbb_30fps.mpd', 'dash', low);
   // Real live streams, recorded for 15 s.
   const liveStream = (label, url, type, pick) => step(label, async () => {

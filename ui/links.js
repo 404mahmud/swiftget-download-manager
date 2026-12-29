@@ -1,3 +1,5 @@
+import './lang.js';
+import { t, tx } from '../lib/i18n.js';
 import {
   extOf, categoryFor, fileTypePatterns, matchesFileTypes, filenameFromUrl, send, escapeHtml
 } from '../lib/util.js';
@@ -31,7 +33,7 @@ function render() {
     <td title="${escapeHtml(l.url)}">${escapeHtml(l.url)}</td>
     <td class="ext">${escapeHtml(extOf(filenameFromUrl(l.url)).toUpperCase())}</td></tr>`).join('');
   $('all').checked = rows.length > 0 && rows.every(l => checked.has(l.url));
-  $('count').textContent = `${rows.length} links shown · ${checked.size} selected`;
+  $('count').textContent = t('{n} links shown · {s} selected', { n: rows.length, s: checked.size });
 }
 
 $('rows').addEventListener('change', e => {
@@ -60,7 +62,7 @@ $('go').addEventListener('click', async () => {
   chrome.storage.session.remove(key);
   links = data.links;
   referrer = data.referrer || '';
-  document.title = `Download links — ${data.title || ''}`;
+  document.title = `${t('Download all links')} — ${data.title || ''}`;
   const s = await send({ cmd: 'getSettings' });
   patterns = fileTypePatterns(s && s.settings ? s.settings.fileTypes : '');
   if (!visible().length) $('type').value = 'all';

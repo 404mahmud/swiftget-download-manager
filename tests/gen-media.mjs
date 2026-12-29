@@ -1,4 +1,4 @@
-// Records a short video-only and audio-only fragmented MP4 using Chrome's MediaRecorder.
+// Records short video-only and audio-only clips (fragmented MP4 and WebM) using Chrome's MediaRecorder.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,7 +22,7 @@ try {
       const ac = new AudioContext(); const o = ac.createOscillator(); const d = ac.createMediaStreamDestination();
       o.frequency.value = 440; o.connect(d); o.start(); stream = d.stream;
     }
-    const r = new MediaRecorder(stream, { mimeType: '${mime}' });
+    const r = new MediaRecorder(stream, { mimeType: '${mime}', videoKeyFrameIntervalDuration: 1000 });
     const parts = [];
     r.ondataavailable = e => parts.push(e.data);
     if ('${kind}' === 'audio') await new Promise(x => setTimeout(x, 500)); // let the tone start
@@ -52,6 +52,10 @@ try {
     console.log(kind, len.toFixed(2), 's');
     if (len < 3.6) throw new Error(`${kind} clip too short`);
     fs.writeFileSync(path.join(WORK, `${kind}.mp4`), clip);
+  }
+  // The same for WebM. Short distances between key frames give several clusters.
+  for (const [kind, mime] of [['video', 'video/webm;codecs=vp9'], ['audio', 'audio/webm;codecs=opus']]) {
+    fs.writeFileSync(path.join(WORK, `${kind}.webm`), Buffer.from(await rec(kind, mime), 'base64'));
   }
   console.log('recorded', vmime, amime, fs.statSync(path.join(WORK, 'video.mp4')).size, fs.statSync(path.join(WORK, 'audio.mp4')).size);
 } finally {

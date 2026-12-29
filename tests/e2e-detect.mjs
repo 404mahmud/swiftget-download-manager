@@ -99,7 +99,7 @@ try {
   check('grabber opens the download dialog', !!dlg);
   const ds = await h.attach(dlg.targetId);
   await sleep(1200);
-  check('dialog suggests the page title as name', (await h.evalIn(ds, `document.getElementById('filename').value`)) === 'My Test Show.ts');
+  check('dialog suggests the page title as name', (await h.evalIn(ds, `document.getElementById('filename').value`)) === 'My Test Show.mp4');
   await h.evalIn(ds, `document.getElementById('start').click(), true`).catch(() => {});
   await sleep(1000);
   const list = (await ui({ cmd: 'list' })).downloads;

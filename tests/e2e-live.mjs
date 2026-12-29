@@ -254,7 +254,7 @@ const parts = {
     check('plays with sound, knows its length, seeks', pb.w === 320 && pb.t > 0.5 && pb.audio > 0 && Math.abs(pb.dur - rb.hls.seconds) < 2 && pb.seek > pb.dur * 0.6 && pb.ready >= 2, JSON.stringify(pb));
 
     const rl = await done(limited);
-    check('time limit stops it', rl.status === 'completed' && rl.hls.endReason === 'Time limit reached' && rl.hls.seconds >= 6 && rl.hls.seconds < 7.5, `${rl.hls.endReason} ${rl.hls.seconds}`);
+    check('time limit stops it', rl.status === 'completed' && rl.hls.endReason === 'Time limit reached' && rl.hls.seconds >= 6 && rl.hls.seconds < 6 + Math.max(...T.v.list.map((f, i) => durOf(T.v, i))) + 0.05, `${rl.hls.endReason} ${rl.hls.seconds}`);
     const before = await get(ts);
     await ui({ cmd: 'finish', id: ts });
     const rt = await done(ts), b = fs.readFileSync(rt.localPath);

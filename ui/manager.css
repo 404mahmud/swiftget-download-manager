@@ -84,6 +84,8 @@ kbd { border: 1px solid var(--border); border-radius: 3px; padding: 0 4px; backg
 .modal-box { background: var(--bg); border-radius: 10px; padding: 20px; width: 440px; box-shadow: 0 16px 48px rgba(0,0,0,.3); }
 .modal-title { font-size: 15px; font-weight: 600; margin-bottom: 10px; }
 .modal-body { margin-bottom: 16px; color: var(--fg2); line-height: 1.6; }
+.modal-body input[type=text] { margin: 8px 0; }
+.modal-body button { margin: 6px 0; }
 .modal-body label { display: flex; gap: 8px; align-items: center; color: var(--fg); margin-top: 10px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
 

@@ -28,9 +28,14 @@
   - [Download a video from a page](#download-a-video-from-a-page)
   - [Record a live stream](#record-a-live-stream)
   - [Download many links at once](#download-many-links-at-once)
+  - [Continue after a link has expired](#continue-after-a-link-has-expired)
+  - [Check that a file is complete](#check-that-a-file-is-complete)
+  - [Download from a server that needs a login](#download-from-a-server-that-needs-a-login)
   - [Schedule downloads](#schedule-downloads)
   - [Pause, resume and organise downloads](#pause-resume-and-organise-downloads)
   - [Choose where files are saved](#choose-where-files-are-saved)
+  - [Set rules for a website](#set-rules-for-a-website)
+  - [Back up or move to another computer](#back-up-or-move-to-another-computer)
   - [Let Chrome handle a download instead](#let-chrome-handle-a-download-instead)
 - [Useful settings](#useful-settings)
 - [Troubleshooting](#troubleshooting)
@@ -49,13 +54,17 @@
 | **Live recording** | Records live streams to a normal video file |
 | **Queue and scheduler** | Lines up downloads and runs them at the times you choose |
 | **Speed limit** | Keeps downloads from using your whole connection |
+| **Website rules** | A folder, speed limit and number of connections for each website |
+| **File check** | Compares a file with the checksum on the website |
 | **Sorted files** | Puts files into folders such as Video, Music and Documents |
+| **Backup** | Saves your options and download list to a file |
+| **Languages** | English and Bengali (বাংলা) |
 
 Everything runs inside Chrome. There is no separate program to install.
 
 ## Install
 
-You need Google Chrome 116 or newer on a computer. SwiftGet isn't in the Chrome Web Store, so you add it by hand. It takes about a minute.
+You need Google Chrome 120 or newer on a computer. SwiftGet isn't in the Chrome Web Store, so you add it by hand. It takes about a minute.
 
 1. **Download it:** [**SwiftGet.zip**](https://github.com/404mahmud/swiftget-download-manager/releases/latest/download/SwiftGet.zip) (latest version). Older versions are on the [Releases page](https://github.com/404mahmud/swiftget-download-manager/releases).
 2. **Unzip it** into a folder you will keep, for example `Documents\SwiftGet`. Chrome runs the extension from this folder, so don't move or delete it later.
@@ -111,9 +120,48 @@ Good to know:
 
 ### Download many links at once
 
+**All links on a page:**
+
 1. Right-click an empty part of the page and choose **Download all links with SwiftGet**.
 2. Filter the list by text or file type, and tick the links you want.
 3. Click **Download selected**. Tick **Add to queue only** first if you want to start them later.
+
+**Your own list, or numbered files:**
+
+1. Open the manager and click **Add batch**.
+2. Paste the links, one per line, or a text that has links in it. For numbered files, write a pattern:
+
+| Pattern | Gives |
+|---|---|
+| `https://example.com/photo[01-50].jpg` | `photo01.jpg` to `photo50.jpg` |
+| `https://example.com/page[0-100:10].pdf` | `page0.pdf`, `page10.pdf`, … `page100.pdf` |
+| `https://example.com/part[a-f].zip` | `parta.zip` to `partf.zip` |
+
+3. Check the preview and click **Download**. Up to 1,000 links can be added at a time.
+
+### Continue after a link has expired
+
+Some websites give links that only work for a while. To continue instead of starting again:
+
+1. In the manager, right-click the stopped download and choose **Refresh link…**.
+2. Paste a new link to the same file and click **Continue**. Or click **Get it from the page**, and click the download link on the page that opens.
+
+SwiftGet first checks that the new link has the same file. If it doesn't, you can start again with the new one.
+
+### Check that a file is complete
+
+Many websites show a checksum (SHA-256, SHA-1 or MD5) next to a download.
+
+- **Before downloading:** paste it into **Checksum** in the download window. SwiftGet checks the file when it finishes, and shows **Checksum differs** if it doesn't match.
+- **Afterwards:** right-click the download, choose **Check file…** and paste the checksum.
+
+### Download from a server that needs a login
+
+This is for servers that ask for a user name and password with a small sign-in window. For websites with a normal login page, just log in to them in Chrome.
+
+Add the link as usual. The download window then asks for your user name and password. You can see and remove saved logins under **Options → Site logins**.
+
+Logins are kept until you close Chrome, unless you tick **Remember on this computer**. Remembered passwords are encrypted, but anyone who can use your Chrome could still sign in with them. After you remove a login, Chrome itself can stay signed in to that server until you restart it.
 
 ### Schedule downloads
 
@@ -151,6 +199,18 @@ By default, files go to Chrome's Downloads folder, sorted into folders such as `
 | **After restarting Chrome** | Nothing to do | You may need to click **Grant access** in the manager |
 | **If Chrome crashes** | You lose very little | You go back to the last save, which can be a minute or more ago |
 
+### Set rules for a website
+
+Under **Options → Rules for websites**, click **Add a rule** and enter the website, such as `example.com`. Then fill in what should be different for it: a folder, the number of connections or a speed limit. Rules also apply to files that pages on that website load from somewhere else.
+
+### Back up or move to another computer
+
+Under **Options → Backup**, click **Export…** to save your options and download list to a file. Click **Import…** to bring them back, on this computer or another one.
+
+- Downloaded files, passwords and the folder you chose for saving are not in the backup.
+- Unfinished downloads come back as paused and start again from the beginning.
+- Keep the file to yourself: the links in it may be private.
+
 ### Let Chrome handle a download instead
 
 - **Once:** hold <kbd>Alt</kbd> while you click the link.
@@ -163,12 +223,14 @@ Click the SwiftGet icon, then **Options**. Click **Save** after making changes.
 
 | Setting | What it changes | Default |
 |---|---|---|
+| **Language** | English or Bengali | Same as Chrome |
 | **File types to capture** | Which downloads SwiftGet takes over | Common archives, documents, music, video and programs |
 | **Show the "Download file info" dialog before starting** | Turn off to start downloads straight away | On |
 | **Connections per download** | More can be faster, but some websites limit it | 8 |
 | **Maximum simultaneous downloads** | The rest wait their turn | 4 |
 | **Speed limit (KB/s)** | Shared by all downloads; 0 means no limit | 0 |
 | **Ignore media files smaller than (KB)** | Lower it if short clips aren't detected | 300 |
+| **Save .ts streams as MP4** | Turn off to keep streams exactly as they were sent | On |
 
 ## Troubleshooting
 
@@ -208,7 +270,7 @@ Click the SwiftGet icon, then **Options**. Click **Save** after making changes.
 <details>
 <summary><b>A download can't be resumed</b></summary>
 
-The download window shows **Resumable** before you start. If the website doesn't support it, a paused download has to start again. Some links also expire: get a new one from the website.
+The download window shows **Resumable** before you start. If the website doesn't support it, a paused download has to start again. Some links also expire: see [Continue after a link has expired](#continue-after-a-link-has-expired).
 
 </details>
 
@@ -222,7 +284,7 @@ This happens when you save directly to a folder. Chrome can forget the permissio
 <details>
 <summary><b>The video file won't play, or shows the wrong length</b></summary>
 
-Some streams are saved as `.ts` files, which not every player can open. Try [VLC](https://www.videolan.org/vlc/). Live recordings in this format can show a wrong length after a pause or an advert.
+SwiftGet saves most streams as MP4 or WebM. Some can't be put into MP4 and stay `.ts` files, which not every player can open. Try [VLC](https://www.videolan.org/vlc/). Live recordings that stay `.ts` can show a wrong length after a pause or an advert.
 
 </details>
 
@@ -240,7 +302,7 @@ Please download only what you have the right to, and follow the rules of the web
 
 ## Privacy and permissions
 
-SwiftGet has no account, no adverts and no tracking. Your download list and settings stay in your browser. It contacts only the websites you visit and download from, never a server of its own.
+SwiftGet has no account, no adverts and no tracking. Your download list, settings and logins stay in your browser. A login is sent only to the server you entered it for. It contacts only the websites you visit and download from, never a server of its own.
 
 Chrome shows a broad warning, that it can read and change your data on all websites. This is needed because a download or video can be on any site. SwiftGet uses it to notice downloads, find video, and request files the way the page would.
 
@@ -259,9 +321,13 @@ SwiftGet is plain JavaScript (Manifest V3), with no build step and no dependenci
 | `offscreen.js` | Download engine: parallel connections, HLS/DASH, live recording, decryption, speed limit |
 | `writer.js` | Worker that writes the data to browser storage or to your chosen folder |
 | `lib/hls.js`, `lib/dash.js`, `lib/live.js` | Read `.m3u8` and `.mpd` streams, and follow live ones |
-| `lib/mp4.js`, `lib/ts.js` | Join video and audio without re-encoding (no ffmpeg) |
+| `hasher.js`, `lib/hash.js` | Checksums, calculated in a worker |
+| `lib/mp4.js`, `lib/ts.js`, `lib/webm.js` | Join video and audio without re-encoding (no ffmpeg) |
+| `lib/remux.js` | Turns `.ts` streams into MP4 without re-encoding |
+| `lib/batch.js`, `lib/rules.js`, `lib/logins.js`, `lib/backup.js` | Link patterns, website rules, site logins, backup files |
+| `lib/i18n.js`, `lib/lang/` | Translations |
 | `lib/subs.js`, `lib/schedule.js`, `lib/idb.js`, `lib/util.js` | Subtitles, schedule times, storage, shared helpers and default settings |
-| `*.html`, `ui/` | The popup, manager, options, download, progress and link list windows |
+| `*.html`, `ui/` | The popup, manager, options, download, progress, batch and link list windows |
 | `tests/` | Automated tests |
 | `tools/make_icons.py` | Draws the icons |
 | `.github/` | Builds and publishes a release |
@@ -289,24 +355,36 @@ You need Node.js and Google Chrome on Windows. The tests use a temporary Chrome 
 node tests/run-all.mjs
 ```
 
-This runs every offline test against local servers. To test against real servers as well (downloads about 150 MB):
+This runs every offline test against local servers, in about two minutes. To test against real servers as well (downloads about 200 MB):
 
 ```
 node tests/live-sites.mjs <this folder> <temp folder>
 ```
+
+Add a pattern such as `"Apple|Mux"` at the end to run only some of these checks.
+
+</details>
+
+<details>
+<summary><b>Adding a language</b></summary>
+
+1. Copy `lib/lang/bn.js`, for example to `lib/lang/hi.js`, and translate the text on the right of each line. Keep words in `{braces}` as they are.
+2. Add the language to `LANGS` and `LANGUAGES` in `lib/i18n.js`.
+
+Text without a translation is shown in English. `node tests/test-i18n.mjs` checks that the Bengali file is complete.
 
 </details>
 
 <details>
 <summary><b>Publishing a new version</b></summary>
 
-1. Change `version` in `manifest.json`, for example to `1.1.0`, and commit it.
-2. Optionally, write the release notes in `.github/release-notes/v1.1.0.md`. Without that file, GitHub writes a list of changes.
+1. Change `version` in `manifest.json`, for example to `1.2.0`, and commit it.
+2. Optionally, write the release notes in `.github/release-notes/v1.2.0.md`. Without that file, GitHub writes a list of changes.
 3. Push a tag with the same number:
 
 ```
-git tag v1.1.0
-git push origin main v1.1.0
+git tag v1.2.0
+git push origin main v1.2.0
 ```
 
 GitHub then builds `SwiftGet.zip` and publishes the release. It stops if the tag and `manifest.json` don't match.
@@ -316,12 +394,13 @@ GitHub then builds `SwiftGet.zip` and publishes the release. It stops if the tag
 ### Technical limits
 
 - **DRM:** Widevine, PlayReady, FairPlay and SAMPLE-AES streams are refused. Ordinary AES-128 HLS is supported.
-- **WebM DASH:** separate video and audio tracks can't be joined. A single track still downloads.
+- **MP4 from `.ts` streams** works for H.264 video with AAC or MP3 sound. Streams with other formats, such as HEVC video or Dolby sound, stay `.ts`.
+- **WebM** picture and sound can be joined with each other, but not with MP4. Live WebM streams can't be recorded.
 - **On-demand DASH with several periods:** only the first period is downloaded.
 - **Subtitles:** only WebVTT tracks are saved, not TTML/IMSC, `wvtt` inside MP4, or subtitles that are part of the picture.
 - **Dolby sound:** AAC is chosen by default when both are offered, because more players support it.
-- **Live adverts** encoded differently from the programme can't go in the same MP4, so their picture is left out.
-- **Live `.ts` recordings** keep the stream's own clock, so length and seeking can be wrong after a pause or an advert.
+- **Live adverts** encoded differently from the programme can't go in the same MP4, so their picture or sound may be left out.
+- **Live recordings that stay `.ts`** keep the stream's own clock, so length and seeking can be wrong after a pause or an advert.
 - **Saving directly to a folder:** progress is saved about once a minute, and less often for large files. A crash in a long recording can lose many minutes.
 
 ## Licence

@@ -1,3 +1,4 @@
+import './lang.js';
 import {
   CATEGORY_NAMES, formatBytes, formatSpeed, formatDuration, formatDate, progressOf,
   statusText, isActive, isRecording, canSaveRecording, send, escapeHtml
@@ -5,9 +6,12 @@ import {
 import { icon, CATEGORY_ICON } from './icons.js';
 import { describeSchedule } from '../lib/schedule.js';
 import { getHandle, folderPermission } from '../lib/idb.js';
+import { parseChecksum } from '../lib/hash.js';
+import { t, tx } from '../lib/i18n.js';
 
 const TOOLBAR = {
   add: ['add', 'Add URL'],
+  batch: ['list', 'Add batch'],
   resume: ['play', 'Resume'],
   pause: ['pause', 'Stop'],
   pauseAll: ['stopAll', 'Stop all'],
@@ -32,7 +36,7 @@ const $ = id => document.getElementById(id);
 
 for (const btn of document.querySelectorAll('.toolbar button')) {
   const [ic, label] = TOOLBAR[btn.dataset.act];
-  btn.innerHTML = `${icon(ic)}<span>${label}</span>`;
+  btn.innerHTML = `${icon(ic)}<span>${t(label)}</span>`;
   btn.addEventListener('click', () => action(btn.dataset.act));
 }
 
@@ -52,6 +56,9 @@ for (const th of document.querySelectorAll('th[data-sort]')) {
 async function action(act, ids = [...selected]) {
   switch (act) {
     case 'add': send({ cmd: 'openDialog', info: {} }); break;
+    case 'batch': send({ cmd: 'openBatch' }); break;
+    case 'relink': relinkDialog(ids[0]); break;
+    case 'verify': verifyDialog(ids[0]); break;
     case 'resume': if (ids.length) send({ cmd: 'resume', id: ids }); break;
     case 'pause': {
       // Stopping a live recording saves it: there would be nothing to continue later.
@@ -68,7 +75,7 @@ async function action(act, ids = [...selected]) {
     case 'deleteCompleted': {
       const n = [...downloads.values()].filter(r => r.status === 'completed').length;
       if (!n) return;
-      modal(`Remove ${n} completed download${n > 1 ? 's' : ''} from the list?`, 'Files already saved to disk are kept.', [
+      modal(n > 1 ? t('Remove {n} completed downloads from the list?', { n }) : t('Remove 1 completed download from the list?'), t('Files already saved to disk are kept.'), [
         ['Cancel'], ['Remove', 'primary', () => send({ cmd: 'removeCompleted' })]
       ]);
       break;
@@ -105,7 +112,7 @@ function openFile(id) {
   if (r.status === 'completed' && r.chromeDownloadId) {
     chrome.downloads.open(r.chromeDownloadId);
   } else if (r.status === 'completed') {
-    modal('Saved file', `This file was saved straight into your folder:<br><b>${escapeHtml(r.localPath || r.filename)}</b><br>Open it from your file manager.`, [['OK', 'primary']]);
+    modal(t('Saved file'), `${r.imported ? t('This entry comes from a backup. When it was made, the file was here:') : t('This file was saved straight into your folder:')}<br><b>${escapeHtml(r.localPath || r.filename)}</b><br>${t('Open it from your file manager.')}`, [['OK', 'primary']]);
   } else {
     send({ cmd: 'openProgress', id });
   }
@@ -120,7 +127,7 @@ function modal(title, bodyHtml, buttons) {
   actions.textContent = '';
   for (const [label, cls, fn] of buttons) {
     const b = document.createElement('button');
-    b.textContent = label;
+    b.textContent = t(label);
     if (cls) b.className = cls;
     b.addEventListener('click', () => {
       const keep = fn && fn() === false;
@@ -135,9 +142,10 @@ function modal(title, bodyHtml, buttons) {
 
 function confirmDelete(ids) {
   const anyDone = ids.some(id => downloads.get(id)?.status === 'completed');
-  const name = ids.length === 1 ? `"${escapeHtml(downloads.get(ids[0])?.filename)}"` : `${ids.length} downloads`;
-  modal('Delete downloads', `Remove ${name} from the list? Unfinished data will be discarded.` +
-    (anyDone ? '<label><input type="checkbox" id="delfile"> Also delete the downloaded file(s) from disk</label>' : ''), [
+  const question = ids.length === 1 ? t('Remove "{name}" from the list? Unfinished data will be discarded.', { name: escapeHtml(downloads.get(ids[0])?.filename) })
+    : t('Remove {n} downloads from the list? Unfinished data will be discarded.', { n: ids.length });
+  modal(t('Delete downloads'), question +
+    (anyDone ? `<label><input type="checkbox" id="delfile"> ${t('Also delete the downloaded file(s) from disk')}</label>` : ''), [
     ['Cancel'],
     ['Delete', 'primary', () => {
       const deleteFile = !!document.getElementById('delfile')?.checked;
@@ -150,7 +158,7 @@ function confirmDelete(ids) {
 function renameDialog(id) {
   const r = downloads.get(id);
   if (!r || r.status === 'completed') return;
-  modal('Rename', `<input type="text" id="newname" value="${escapeHtml(r.filename)}">`, [
+  modal(t('Rename'), `<input type="text" id="newname" value="${escapeHtml(r.filename)}">`, [
     ['Cancel'],
     ['Save', 'primary', () => {
       const v = document.getElementById('newname').value.trim();
@@ -162,6 +170,92 @@ function renameDialog(id) {
     inp.focus();
     inp.setSelectionRange(0, r.filename.lastIndexOf('.') > 0 ? r.filename.lastIndexOf('.') : r.filename.length);
   });
+}
+
+// ------------------------------------------------------------ new link for a download
+
+function relinkDialog(id) {
+  const r = downloads.get(id);
+  if (!r) return;
+  const say = (text, bad) => { const el = $('relink-note'); if (el) { el.textContent = text; el.className = bad ? 'err' : 'muted'; } };
+  const go = restart => {
+    const url = $('relink-url').value.trim();
+    say(t('Checking…'));
+    send({ cmd: 'relink', id, url, restart }).then(res => {
+      if (res && res.ok) { $('modal').hidden = true; return; }
+      if (!res || res.error) return say(tx((res && res.error) || 'Could not check the file.'), true);
+      say(`${tx(res.why)}. ${t('You can download the new file from the beginning instead.')}`, true);
+      $('relink-restart').hidden = false;
+    });
+    return false;
+  };
+  modal(t('Refresh link'), `${t('Paste a new link to the same file. The download continues where it stopped.')}
+    <input type="text" id="relink-url" placeholder="https://" spellcheck="false">
+    <div id="relink-note" class="muted"></div>
+    <button id="relink-restart" hidden>${t('Start again with the new link')}</button>
+    ${r.pageUrl ? `<button id="relink-page">${t('Get it from the page')}</button><div class="muted">${t('Opens the page. Click its download link there and SwiftGet uses the new address for this download.')}</div>` : ''}`,
+  [['Cancel'], ['Continue', 'primary', () => go(false)]]);
+  $('relink-restart').addEventListener('click', () => go(true));
+  if (r.pageUrl) $('relink-page').addEventListener('click', () => { send({ cmd: 'waitForLink', id }); $('modal').hidden = true; });
+  $('relink-url').focus();
+}
+
+// ------------------------------------------------------------ file check
+
+// Files saved straight into the chosen folder can be read; Chrome's downloads folder cannot.
+async function savedFile(r) {
+  if (!r.direct || !r.diskName) return null;
+  try {
+    let dir = await getHandle('root');
+    if (!dir || (await dir.queryPermission({ mode: 'read' })) !== 'granted') return null;
+    for (const d of r.savePath.split('/').slice(0, -1)) dir = await dir.getDirectoryHandle(d);
+    return await (await dir.getFileHandle(r.diskName)).getFile();
+  } catch { return null; }
+}
+
+let hashWorker = null;
+function hash(file, algo, onProgress) {
+  if (hashWorker) hashWorker.terminate(); // only the newest check matters
+  const w = hashWorker = new Worker('hasher.js', { type: 'module' });
+  return new Promise((resolve, reject) => {
+    w.onmessage = e => (e.data.hex ? resolve(e.data.hex) : e.data.error ? reject(new Error(e.data.error)) : onProgress(e.data.progress));
+    w.onerror = () => reject(new Error('Could not check the file.'));
+    w.postMessage({ id: 1, file, algo });
+  });
+}
+
+function verifyDialog(id) {
+  const r = downloads.get(id);
+  if (!r || r.status !== 'completed') return;
+  const known = {}; // algorithm -> hash of the chosen file
+  if (r.check) known[r.check.algo] = r.check.hex;
+  let file = null;
+  modal(t('Check file'), `${t('Compares the file with the checksum shown on the website (SHA-256, SHA-1 or MD5), to be sure it is complete and unchanged.')}
+    <input type="text" id="sum" placeholder="${t('Paste the checksum here')}" value="${escapeHtml(r.expected || '')}" spellcheck="false">
+    <label id="sum-pick">${t('Choose the downloaded file:')} <input type="file" id="sum-file"></label>
+    <div id="sum-hash" class="mono"></div><div id="sum-result"></div>`, [['Close', 'primary', () => { if (hashWorker) hashWorker.terminate(); }]]);
+  const show = async () => {
+    const want = parseChecksum($('sum').value);
+    const algo = want ? want.algo : Object.keys(known)[0] || 'SHA-256';
+    if (!known[algo] && file) {
+      try {
+        known[algo] = await hash(file, algo, p => { if ($('sum-hash')) $('sum-hash').textContent = `${t('Checking the file…')} ${Math.round(p * 100)}%`; });
+      } catch (e) { if ($('sum-result')) $('sum-result').textContent = tx(e.message); return; }
+    }
+    if (!$('sum-hash')) return; // closed meanwhile
+    $('sum-hash').textContent = known[algo] ? `${algo}: ${known[algo]}` : '';
+    const typed = $('sum').value.trim();
+    const el = $('sum-result');
+    el.className = 'muted';
+    el.textContent = typed && !want ? t('This does not look like a SHA-256, SHA-1 or MD5 checksum.') : '';
+    if (!want || !known[algo]) return;
+    const ok = known[algo] === want.hex;
+    el.className = ok ? 'ok' : 'err';
+    el.textContent = ok ? t('The file matches the checksum.') : t('The file does NOT match. It may be damaged or changed; download it again.');
+  };
+  $('sum').addEventListener('input', show);
+  $('sum-file').addEventListener('change', e => { file = e.target.files[0]; for (const k of Object.keys(known)) delete known[k]; show(); });
+  savedFile(r).then(f => { if (f && !file) { file = f; if ($('sum-pick')) $('sum-pick').hidden = true; } show(); });
 }
 
 // ------------------------------------------------------------ sidebar
@@ -180,9 +274,9 @@ const FILTERS = [
 function renderSide() {
   const all = [...downloads.values()];
   $('side').innerHTML = FILTERS.map(f => {
-    if (f.grp) return `<div class="grp">${f.grp}</div>`;
+    if (f.grp) return `<div class="grp">${t(f.grp)}</div>`;
     const n = all.filter(f.test).length;
-    return `<div class="cat${f.sub ? ' sub' : ''}${filter === f.id ? ' active' : ''}" data-id="${f.id}">${icon(f.icon)}<span>${f.label}</span><span class="n">${n || ''}</span></div>`;
+    return `<div class="cat${f.sub ? ' sub' : ''}${filter === f.id ? ' active' : ''}" data-id="${f.id}">${icon(f.icon)}<span>${t(f.label)}</span><span class="n">${n || ''}</span></div>`;
   }).join('');
 }
 
@@ -216,16 +310,17 @@ function rowHtml(r) {
   const barCls = st === 'completed' ? 'done' : st === 'paused' || st === 'queued' ? 'paused' : st === 'error' ? 'error' : '';
   const indet = (st === 'downloading' || st === 'connecting') && p === null ? ' indet' : '';
   const size = r.size ? formatBytes(r.size) : r.downloaded ? formatBytes(r.downloaded) + '+' : '';
-  const statusTitle = r.error ? ` title="${escapeHtml(r.error)}"` : '';
+  const damaged = st === 'completed' && !!r.check && r.check.ok === false;
+  const statusTitle = r.error ? ` title="${escapeHtml(tx(r.error))}"` : '';
   const showBar = st !== 'completed' && (p !== null || indet);
   return `<tr data-id="${r.id}" class="${selected.has(r.id) ? 'sel' : ''}">
     <td class="name" title="${escapeHtml(r.filename)}"><div class="nm">${icon(CATEGORY_ICON[r.category] || 'file', `icon st-${st}`)}<span class="ellipsis">${escapeHtml(r.filename)}</span></div></td>
     <td>${size}</td>
-    <td${statusTitle}><div class="stat"><span class="${st === 'error' ? 'err' : st === 'completed' ? 'ok' : ''}">${escapeHtml(statusText(r))}</span>${showBar ? `<div class="bar ${barCls}${indet}"><i style="width:${((p || 0) * 100).toFixed(1)}%"></i></div>` : ''}</div></td>
+    <td${statusTitle}><div class="stat"><span class="${st === 'error' || damaged ? 'err' : st === 'completed' ? 'ok' : ''}">${escapeHtml(statusText(r))}</span>${showBar ? `<div class="bar ${barCls}${indet}"><i style="width:${((p || 0) * 100).toFixed(1)}%"></i></div>` : ''}</div></td>
     <td>${st === 'downloading' ? formatDuration(r.eta) : ''}</td>
     <td>${st === 'downloading' ? formatSpeed(r.speed) : ''}</td>
     <td>${formatDate(r.lastTry || r.createdAt)}</td>
-    <td class="desc" title="${escapeHtml(r.url)}">${escapeHtml(r.error || r.description || r.url)}</td>
+    <td class="desc" title="${escapeHtml(r.url)}">${escapeHtml(tx(r.error) || r.description || r.url)}</td>
   </tr>`;
 }
 
@@ -256,12 +351,12 @@ function renderStatus() {
   const speed = active.reduce((s, r) => s + (r.speed || 0), 0);
   const waiting = all.filter(r => r.status === 'waiting').length;
   $('statusbar').innerHTML = `
-    <span>Active: <b>${active.length}</b></span>
-    <span>Waiting: <b>${waiting}</b></span>
-    <span>Total speed: <b>${formatSpeed(speed) || '0 B/s'}</b></span>
-    <span>Items: <b>${all.length}</b></span>
-    <span>Selected: <b>${selected.size}</b></span>
-    ${describeSchedule(settingsCache) ? `<span>Scheduler: <b>${escapeHtml(describeSchedule(settingsCache))}</b></span>` : ''}`;
+    <span>${t('Active:')} <b>${active.length}</b></span>
+    <span>${t('Waiting:')} <b>${waiting}</b></span>
+    <span>${t('Total speed:')} <b>${formatSpeed(speed) || '0 B/s'}</b></span>
+    <span>${t('Items:')} <b>${all.length}</b></span>
+    <span>${t('Selected:')} <b>${selected.size}</b></span>
+    ${describeSchedule(settingsCache) ? `<span>${t('Scheduler:')} <b>${escapeHtml(describeSchedule(settingsCache))}</b></span>` : ''}`;
 }
 
 function updateToolbar() {
@@ -327,6 +422,7 @@ $('rows').addEventListener('contextmenu', e => {
     ...(ids.some(id => { const x = downloads.get(id); return x && canSaveRecording(x); }) ? [['finish', 'Save recording', 'finished', true]] : []),
     ['queue', 'Move to queue', 'queue', ids.some(id => { const x = downloads.get(id); return x && (isActive(x) || ['waiting', 'paused', 'error'].includes(x.status)); })],
     ['redownload', 'Redownload', 'refresh', ids.length === 1],
+    ...(done ? [['verify', 'Check file…', 'check', ids.length === 1]] : [['relink', 'Refresh link…', 'link', ids.length === 1 && !isRecording(r)]]),
     ['rename', 'Rename…', 'doc', ids.length === 1 && !done],
     '-',
     ['copy', 'Copy address', 'link', true],
@@ -336,7 +432,7 @@ $('rows').addEventListener('contextmenu', e => {
   ];
   const menu = $('ctx');
   menu.innerHTML = items.map(it => it === '-' ? '<hr>' :
-    `<div data-act="${it[0]}" class="${it[3] ? '' : 'dis'}">${icon(it[2])}${it[1]}</div>`).join('');
+    `<div data-act="${it[0]}" class="${it[3] ? '' : 'dis'}">${icon(it[2])}${t(it[1])}</div>`).join('');
   menu.hidden = false;
   const { innerWidth: w, innerHeight: h } = window;
   const rect = menu.getBoundingClientRect();
@@ -395,7 +491,7 @@ async function checkFolder() {
   const state = await folderPermission(false).catch(() => 'none');
   const root = await getHandle('root').catch(() => null);
   banner.hidden = state === 'granted' || !root;
-  if (root) $('banner-text').textContent = `SwiftGet needs your permission to keep saving into the "${root.name}" folder.`;
+  if (root) $('banner-text').textContent = t('SwiftGet needs your permission to keep saving into the "{name}" folder.', { name: root.name });
 }
 
 $('grant').addEventListener('click', async () => {

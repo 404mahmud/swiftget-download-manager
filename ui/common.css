@@ -45,11 +45,12 @@ button:disabled { opacity: .45; cursor: default; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 @media (prefers-color-scheme: dark) { button.primary { color: #10213d; } }
 button.primary:hover:not(:disabled) { background: var(--accent-hover); }
-input[type=text], input[type=number], input[type=time], input[type=url], select, textarea {
+input[type=text], input[type=password], input[type=number], input[type=time], input[type=url], select, textarea {
   font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--border);
   border-radius: 6px; padding: 6px 8px; width: 100%;
 }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.mono { font: 11px/1.4 ui-monospace, Consolas, monospace; word-break: break-all; user-select: all; }
 .muted { color: var(--fg2); }
 .credit { margin: 0; text-align: center; font-size: 11px; color: var(--fg2); }
 .err { color: var(--err); }

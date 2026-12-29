@@ -17,6 +17,8 @@
   .info span:nth-child(odd) { color: var(--fg2); }
   .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: auto; padding-top: 6px; }
   .actions .left { margin-right: auto; }
+  .login { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: center; }
+  .login label { grid-column: 1 / -1; font-size: 12px; color: var(--fg2); display: flex; gap: 6px; align-items: center; }
   .note { font-size: 12px; color: var(--warn); }
   [hidden] { display: none !important; }
 </style>
@@ -36,12 +38,19 @@
 <div class="row"><label for="connections">Connections</label>
   <div class="inline"><select id="connections"></select><input type="text" id="description" placeholder="Description (optional)"></div>
 </div>
+<div class="row" id="sum-row"><label for="checksum">Checksum</label><input type="text" id="checksum" placeholder="SHA-256, SHA-1 or MD5 from the website (optional)" spellcheck="false"></div>
 <div class="info">
   <span>Save to</span><span id="saveto" class="ellipsis"></span>
   <span>File size</span><span id="size">—</span>
   <span>Resumable</span><span id="resumable">—</span>
 </div>
 <div class="note" id="note" hidden></div>
+<div class="login" id="login" hidden>
+  <input type="text" id="user" placeholder="User name" autocomplete="off" spellcheck="false">
+  <input type="password" id="password" placeholder="Password" autocomplete="off">
+  <button id="sign-in">Sign in</button>
+  <label><input type="checkbox" id="remember"> Remember on this computer (otherwise until Chrome closes)</label>
+</div>
 <div class="actions">
   <button class="left" id="later">Download later</button>
   <button id="cancel">Cancel</button>

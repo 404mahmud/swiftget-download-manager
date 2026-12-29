@@ -133,7 +133,7 @@ try {
   const st = (await ui({ cmd: 'getSettings' })).settings;
   check('options page saves time, days and switch', st.schedule && st.schedStart === '01:15' && st.schedDays.length === 6 && !st.schedDays.includes(1), JSON.stringify([st.schedule, st.schedStart, st.schedDays]));
   const text = await h.evalIn(op, `document.getElementById('sched-state').textContent`);
-  check('options page shows what happens next', /^Scheduler (starts|running)/.test(text), text);
+  check('options page shows what happens next', /^Scheduler: (starts|running)/.test(text), text);
   await h.evalIn(op, `document.getElementById('scheduler').scrollIntoView(), true`); await sleep(400);
   fs.writeFileSync(path.join(WORK, 'shot-options.png'), Buffer.from((await h.cdp('Page.captureScreenshot', { format: 'png' }, op)).data, 'base64'));
   await h.cdp('Page.bringToFront', {}, mgr);

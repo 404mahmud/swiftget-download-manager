@@ -47,12 +47,14 @@
       return;
     }
     if (msg.type === 'media') {
+      Object.assign(labels, msg.labels);
       setItems(msg.items || []);
     }
   });
 
   // ------------------------------------------------------------ video button
   let items = [];
+  const labels = { download: 'Download video', title: 'Download this video with SwiftGet', hide: 'Hide' };
   const overlays = new Map(); // video element -> overlay
   let scanTimer = null;
 
@@ -154,6 +156,8 @@
         <div class="menu"></div>
       </div>`;
     const o = { host, root, video, dismissed: false };
+    root.querySelector('.dl').title = labels.title;
+    root.querySelector('.x').title = labels.hide;
     root.querySelector('.dl').addEventListener('click', e => {
       e.stopPropagation();
       e.preventDefault();
@@ -179,7 +183,7 @@
   function renderMenu(o) {
     const menu = o.root.querySelector('.menu');
     const label = o.root.querySelector('.label');
-    label.textContent = items.length > 1 ? `Download video (${items.length})` : 'Download video';
+    label.textContent = items.length > 1 ? `${labels.download} (${items.length})` : labels.download;
     menu.textContent = '';
     for (const it of items.slice().reverse()) {
       const row = document.createElement('div');
@@ -203,6 +207,7 @@
 
   // Frames that load after media was detected ask for the current list.
   const init = () => send({ cmd: 'getMedia' }).then(res => {
+    if (res) Object.assign(labels, res.labels);
     if (res && res.items && res.items.length && (!res.settings || res.settings.grabberButton)) setItems(res.items);
   });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Add batch</title>
+<link rel="icon" href="icons/icon32.png">
+<link rel="stylesheet" href="ui/common.css">
+<style>
+  html, body { height: 100%; }
+  body { display: flex; flex-direction: column; padding: 14px 18px; gap: 10px; }
+  h1 { font-size: 15px; margin: 0; }
+  textarea { height: 130px; resize: vertical; font: 12px/1.5 ui-monospace, Consolas, monospace; }
+  .hint { color: var(--fg2); font-size: 12px; margin: 0; }
+  .hint code { white-space: nowrap; background: var(--bg3); padding: 1px 4px; border-radius: 3px; }
+  #list { flex: 1; min-height: 80px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; margin: 0; padding: 6px 10px 6px 44px; font: 12px/1.6 ui-monospace, Consolas, monospace; }
+  #list li { white-space: nowrap; }
+  .bottom { display: flex; gap: 8px; align-items: center; }
+  .bottom .grow { flex: 1; color: var(--fg2); }
+  label.chk { display: flex; gap: 6px; align-items: center; }
+</style>
+</head>
+<body>
+<h1>Add many downloads at once</h1>
+<textarea id="text" placeholder="https://example.com/photo[01-50].jpg" aria-label="Links" spellcheck="false"></textarea>
+<p class="hint"><span>Paste links, or a text with links in it. Use a pattern for numbered files:</span> <code>[1-20]</code> <code>[001-120]</code> <code>[0-100:10]</code> <code>[a-f]</code></p>
+<ol id="list"></ol>
+<div class="bottom">
+  <span class="grow" id="count"></span>
+  <label class="chk"><input type="checkbox" id="later"> Add to queue only</label>
+  <button id="cancel">Cancel</button>
+  <button id="go" class="primary" disabled>Download</button>
+</div>
+<script type="module" src="ui/batch.js"></script>
+</body>
+</html>

@@ -1,3 +1,5 @@
+import './lang.js';
+import { t, tx } from '../lib/i18n.js';
 import { formatBytes, formatSpeed, formatDuration, progressOf, statusText, send, isActive, isLive, isRecording, canSaveRecording, escapeHtml } from '../lib/util.js';
 import { icon, CATEGORY_ICON } from './icons.js';
 
@@ -57,31 +59,31 @@ function drawMap() {
 function renderConns() {
   const body = $('conns');
   if (rec.type !== 'http') {
-    $('seg-label').textContent = 'Stream segments';
+    $('seg-label').textContent = t('Stream segments');
     const h = rec.hls || {};
     if (isLive(rec)) {
-      $('seg-count').textContent = [h.done ? `${h.done} segments` : '', h.missed ? `${h.missed} missed` : '', h.joined ? 'video + audio joined' : '', h.quality].filter(Boolean).join(' · ');
-    } else $('seg-count').textContent = h.total ? `${h.done} / ${h.total} segments${h.joined ? ' · video + audio joined' : ''}${h.quality ? ' · ' + h.quality : ''}` : '';
+      $('seg-count').textContent = [h.done ? t('{n} segments', { n: h.done }) : '', h.missed ? t('{n} missed', { n: h.missed }) : '', h.joined ? t('video + audio joined') : '', h.quality].filter(Boolean).join(' · ');
+    } else $('seg-count').textContent = h.total ? `${t('{n} segments', { n: `${h.done} / ${h.total}` })}${h.joined ? ` · ${t('video + audio joined')}` : ''}${h.quality ? ' · ' + h.quality : ''}` : '';
     $('conns-wrap').hidden = true;
     return;
   }
   const segs = rec.segments || [];
   const activeN = segs.filter(s => s.active).length;
-  $('seg-count').textContent = segs.length ? `${activeN} active · ${segs.length} parts` : '';
+  $('seg-count').textContent = segs.length ? t('{a} active · {n} parts', { a: activeN, n: segs.length }) : '';
   $('conns-wrap').hidden = !segs.length;
   body.innerHTML = segs.map((s, i) => {
     const len = s.end !== null ? s.end - s.start + 1 : null;
     const done = len !== null && s.pos >= len;
     const info = done ? 'Complete' : s.active ? 'Receiving data…' : isActive(rec) ? 'Idle' : 'Paused';
     return `<tr><td>${i + 1}</td><td>${formatBytes(s.start, 1)} – ${s.end !== null ? formatBytes(s.end + 1, 1) : '?'}</td>
-      <td>${formatBytes(s.pos)}${len ? ` (${Math.floor((s.pos / len) * 100)}%)` : ''}</td><td>${info}</td></tr>`;
+      <td>${formatBytes(s.pos)}${len ? ` (${Math.floor((s.pos / len) * 100)}%)` : ''}</td><td>${t(info)}</td></tr>`;
   }).join('');
 }
 
 function render() {
   if (!rec) return;
   const done = rec.status === 'completed';
-  document.title = done ? (isLive(rec) ? 'Recording saved' : 'Download complete') : `${progressOf(rec) !== null ? Math.floor(progressOf(rec) * 100) + '% ' : ''}${rec.filename}`;
+  document.title = done ? t(isLive(rec) ? 'Recording saved' : 'Download complete') : `${progressOf(rec) !== null ? Math.floor(progressOf(rec) * 100) + '% ' : ''}${rec.filename}`;
   $('ico').innerHTML = icon(CATEGORY_ICON[rec.category] || 'file');
   $('name').textContent = rec.filename;
   $('url').textContent = rec.url;
@@ -95,26 +97,30 @@ function render() {
     $('done-path').textContent = rec.localPath || '';
     // Files saved straight into your folder aren't known to Chrome's download list.
     $('open').hidden = $('folder').hidden = !rec.chromeDownloadId;
-    $('done-title').textContent = isLive(rec) ? 'Recording saved' : 'Download complete';
+    $('done-title').textContent = t(isLive(rec) ? 'Recording saved' : 'Download complete');
     $('done-size').textContent = formatBytes(rec.size) + (isLive(rec) ? ` · ${formatDuration(rec.hls.seconds)}` : '');
     const { endReason, missed } = rec.hls || {};
-    $('done-note').textContent = isLive(rec) ? [endReason, missed ? `${missed} piece${missed > 1 ? 's' : ''} could not be recorded` : ''].filter(Boolean).join(' · ') : '';
+    const { check } = rec;
+    $('done-note').className = check && check.ok === false ? 'err' : 'muted';
+    $('done-note').textContent = isLive(rec) ? [tx(endReason), missed ? t('Pieces that could not be recorded: {n}', { n: missed }) : ''].filter(Boolean).join(' · ')
+      : !check ? '' : check.ok === null ? `${check.algo}: ${check.hex}`
+      : check.ok ? t('The file matches the checksum.') : t('The file does NOT match. It may be damaged or changed; download it again.');
     $('noshow').checked = !settings.showComplete;
     return;
   }
 
   $('segments-view').hidden = detailsHidden;
-  $('toggle').textContent = detailsHidden ? 'Show details' : 'Hide details';
+  $('toggle').textContent = t(detailsHidden ? 'Show details' : 'Hide details');
   $('status').innerHTML = rec.status === 'error'
-    ? `<span class="err">${escapeHtml(rec.error || 'Error')}</span>` : statusText(rec);
-  $('size').textContent = rec.size ? formatBytes(rec.size) : (isLive(rec) ? 'Live stream' : rec.type !== 'http' ? 'Unknown (stream)' : 'Unknown');
+    ? `<span class="err">${escapeHtml(tx(rec.error) || t('Error'))}</span>` : statusText(rec);
+  $('size').textContent = rec.size ? formatBytes(rec.size) : t(isLive(rec) ? 'Live stream' : rec.type !== 'http' ? 'Unknown (stream)' : 'Unknown');
   const p = progressOf(rec);
   $('downloaded').textContent = `${formatBytes(rec.downloaded || 0)}${p !== null ? ` (${(p * 100).toFixed(2)}%)` : ''}`;
   const moving = rec.status === 'downloading' || (rec.status === 'saving' && rec.handoff);
   $('speed').textContent = moving ? formatSpeed(rec.speed) || '0 B/s' : '';
   $('eta').textContent = moving ? formatDuration(rec.eta) : '';
-  $('resume').innerHTML = rec.resumable === null || rec.resumable === undefined ? '<span class="muted">Checking…</span>'
-    : rec.resumable ? '<span class="ok">Yes</span>' : '<span class="err">No</span>';
+  $('resume').innerHTML = rec.resumable === null || rec.resumable === undefined ? `<span class="muted">${t('Checking…')}</span>`
+    : rec.resumable ? `<span class="ok">${t('Yes')}</span>` : `<span class="err">${t('No')}</span>`;
 
   const bar = $('bar');
   bar.className = 'bar big' + (rec.status === 'paused' || rec.status === 'queued' ? ' paused' : rec.status === 'error' ? ' error' : '') +
@@ -122,11 +128,11 @@ function render() {
   bar.firstElementChild.style.width = `${((p || 0) * 100).toFixed(2)}%`;
 
   const running = isActive(rec) || rec.status === 'waiting';
-  $('pause').textContent = running ? 'Pause' : 'Resume';
+  $('pause').textContent = t(running ? 'Pause' : 'Resume');
   $('pause').disabled = rec.status === 'saving' && !(rec.handoff && rec.chromeDownloadId);
   const canFinish = isRecording(rec) || canSaveRecording(rec);
   $('finish').hidden = !canFinish;
-  $('finish').textContent = isRecording(rec) ? 'Stop and save' : 'Save recording';
+  $('finish').textContent = t(isRecording(rec) ? 'Stop and save' : 'Save recording');
   $('map').hidden = isLive(rec);
   drawMap();
   renderConns();
@@ -173,7 +179,7 @@ window.addEventListener('resize', () => rec && render());
 (async () => {
   const res = await send({ cmd: 'get', id });
   if (!res || !res.rec) {
-    document.body.innerHTML = '<p class="muted">This download no longer exists.</p>';
+    document.body.innerHTML = `<p class="muted">${t('This download no longer exists.')}</p>`;
     return;
   }
   rec = res.rec;

@@ -11,6 +11,9 @@ import {
 import { LiveCursor, LiveClock } from './lib/live.js';
 import { TsJoiner, looksLikeTs, streamTypeForCodecs } from './lib/ts.js';
 import { pickSubtitles, joinVtt } from './lib/subs.js';
+import { Remuxer } from './lib/remux.js';
+import { WebmJoiner, joinInits, parseCues, readInit } from './lib/webm.js';
+import { parseChecksum } from './lib/hash.js';
 
 const MIN_SPLIT = 512 * 1024;      // never split a segment below 2 x this
 const PROGRESS_MS = 500;
@@ -59,6 +62,29 @@ async function tempFile(id) {
   return fh.getFile();
 }
 
+// ---------------------------------------------------------------- checksum worker
+
+let hasher = null;
+const hashing = new Map(); // id -> { resolve, reject }
+function hashFile(file, algo) {
+  if (!hasher) {
+    hasher = new Worker('hasher.js', { type: 'module' });
+    hasher.onmessage = e => {
+      const { id, hex, error } = e.data;
+      const p = hashing.get(id);
+      if (!p || (!hex && !error)) return; // progress
+      hashing.delete(id);
+      if (hex) p.resolve(hex);
+      else p.reject(new Error(error));
+    };
+  }
+  return new Promise((resolve, reject) => {
+    const id = ++reqSeq;
+    hashing.set(id, { resolve, reject });
+    hasher.postMessage({ id, file, algo });
+  });
+}
+
 // ---------------------------------------------------------------- helpers
 
 function emit(type, id, data = {}) {
@@ -69,7 +95,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 class HttpError extends Error {
   constructor(status, statusText) {
-    super(`Server responded ${status}${statusText ? ' ' + statusText : ''}`);
+    super(status === 401 ? 'This server asks for a user name and password. Add them in Options, under Site logins, then resume.'
+      : `Server responded ${status}${statusText ? ' ' + statusText : ''}`);
     this.status = status;
     this.fatal = status >= 400 && status < 500 && status !== 408 && status !== 429;
   }
@@ -80,15 +107,21 @@ function fatal(message) {
 }
 
 // Global token-bucket speed limiter shared by all connections.
-const limiter = { tokens: 0, last: performance.now() };
-async function throttle(n) {
-  const rate = (opts.speedLimitKB || 0) * 1024;
-  if (!rate) return;
+// A website with its own limit has a second bucket.
+const buckets = new Map();
+function bucketWait(name, limitKB, n) {
+  const rate = (limitKB || 0) * 1024;
+  if (!rate) return 0;
   const now = performance.now();
-  limiter.tokens = Math.min(rate, limiter.tokens + ((now - limiter.last) / 1000) * rate);
-  limiter.last = now;
-  limiter.tokens -= n;
-  if (limiter.tokens < 0) await sleep((-limiter.tokens / rate) * 1000);
+  const b = buckets.get(name) || { tokens: 0, last: now };
+  buckets.set(name, b);
+  b.tokens = Math.min(rate, b.tokens + ((now - b.last) / 1000) * rate) - n;
+  b.last = now;
+  return b.tokens < 0 ? (-b.tokens / rate) * 1000 : 0;
+}
+async function throttle(n, site) {
+  const wait = Math.max(bucketWait('', opts.speedLimitKB, n), site ? bucketWait(site, (opts.siteLimits || {})[site], n) : 0);
+  if (wait) await sleep(wait);
 }
 
 function fetchOpts(signal, headers = {}) {
@@ -96,11 +129,11 @@ function fetchOpts(signal, headers = {}) {
 }
 
 async function fetchBytes(url, range, signal) {
-  const headers = range ? { Range: `bytes=${range.offset}-${range.offset + range.length - 1}` } : {};
+  const headers = range ? { Range: `bytes=${range.offset}-${range.length === Infinity ? '' : range.offset + range.length - 1}` } : {};
   const r = await fetch(url, fetchOpts(signal, headers));
   if (!r.ok) throw new HttpError(r.status, r.statusText);
   const buf = new Uint8Array(await r.arrayBuffer());
-  if (range && r.status === 200 && buf.length > range.length) {
+  if (range && r.status === 200 && (buf.length > range.length || range.length === Infinity)) {
     return buf.subarray(range.offset, range.offset + range.length);
   }
   return buf;
@@ -135,6 +168,8 @@ class BaseTask {
     this.connections = rec.connections || 8;
     this.downloaded = rec.downloaded || 0;
     this.size = rec.size || null;
+    this.site = rec.site || null;
+    this.expected = rec.type === 'http' ? parseChecksum(rec.expected) : null;
     // Direct mode: write straight into the user's chosen folder.
     this.direct = rec.direct ? { path: rec.savePath, diskName: rec.diskName || null } : null;
     this.abort = new AbortController();
@@ -149,11 +184,16 @@ class BaseTask {
   }
 
   async openWriter() {
+    // Paused meanwhile: go no further, or this run would touch a file that is no longer its own.
+    const gone = () => { if (this.stopped) throw new DOMException('Paused', 'AbortError'); };
+    gone();
     const r = await writerCall('open', this.id, { direct: this.direct });
     if (this.direct && r.diskName) {
       this.direct.diskName = r.diskName;
-      Object.assign(this.extraPatch, { diskName: r.diskName, diskPath: r.diskPath });
+      this.disk = { diskName: r.diskName, diskPath: r.diskPath };
+      Object.assign(this.extraPatch, this.disk);
     }
+    gone();
     return r;
   }
 
@@ -220,6 +260,21 @@ class BaseTask {
     emit('failed', this.id, { error: message, ...extra });
   }
 
+  // The file can only be read here: once saved by Chrome it is out of the extension's reach.
+  async checkFile(file) {
+    if (!this.expected && !opts.hashFiles) return;
+    this.extraPatch.checking = true;
+    this.report();
+    const algo = this.expected ? this.expected.algo : 'SHA-256';
+    try {
+      const hex = await hashFile(file || await writerCall('file', this.id, { direct: this.direct }), algo);
+      this.extraPatch.check = { algo, hex, ok: this.expected ? hex === this.expected.hex : null };
+    } catch (e) {
+      console.warn('Could not check the file', e);
+    }
+    this.extraPatch.checking = false;
+  }
+
   async complete(expectedSize) {
     if (this.finished || this.failed) return;
     this.finished = true;
@@ -244,6 +299,7 @@ class BaseTask {
     this.downloaded = size;
     this.size = size;
     this.speed = 0;
+    await this.checkFile(file);
     this.report();
     tasks.delete(this.id);
     if (this.direct) {
@@ -406,7 +462,7 @@ class HttpTask extends BaseTask {
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
-          await throttle(value.length);
+          await throttle(value.length, this.site);
           if (this.stopped) { reader.cancel().catch(() => {}); endedEarly = false; break; }
           let chunk = value;
           if (seg.end !== null) {
@@ -581,7 +637,7 @@ class StreamTask extends BaseTask {
     const addTrack = (p, track) => {
       let t = 0;
       for (const s of p.segments) {
-        jobs.push({ track, url: s.url, range: s.range, key: s.key, seq: s.seq, time: t });
+        jobs.push({ track, url: s.url, range: s.range, key: s.key, seq: s.seq, time: t, gen: String(s.disc) });
         t += s.duration;
       }
     };
@@ -599,7 +655,41 @@ class StreamTask extends BaseTask {
         init = cleanInit(vInit);
       }
     }
-    return { jobs, init, mode, ext: mode === 'ts' || mode === 'tsmerge' ? 'ts' : 'mp4', audioCodecs };
+    return this.planTs({ jobs, init, mode, ext: mode === 'ts' || mode === 'tsmerge' ? 'ts' : 'mp4', audioCodecs });
+  }
+
+  // Stores a .ts stream as MP4 when its picture and sound allow it. The choice is made
+  // once: a download that was started as .ts continues as .ts.
+  async planTs(plan) {
+    if (plan.mode !== 'ts' && plan.mode !== 'tsmerge') return plan;
+    const { jobs } = plan;
+    const both = plan.mode === 'tsmerge';
+    const live = this.hls.live;
+    const going = this.hls.done && (live || this.hls.total === jobs.length);
+    if (going && this.hls.remux) return { ...plan, mode: 'remux', ext: this.hls.remux.sps ? 'mp4' : 'm4a', joined: both };
+    if (going || opts.tsToMp4 === false) return plan;
+    const first = async track => {
+      for (const job of jobs.filter(j => j.track === track).slice(0, live ? 3 : 1)) {
+        try {
+          const data = await this.segment(job, this.netSignal(30000));
+          job.ready = data;
+          return data;
+        } catch (e) {
+          if (this.stopped || !live) return null; // the download itself reports what is wrong
+        }
+      }
+      return null;
+    };
+    const [v, a] = await Promise.all([first('v'), both ? first('a') : null]);
+    if (!v || (both && !a)) return plan;
+    let found = null;
+    try { found = Remuxer.plan(v, a, { live }); } catch (e) { console.warn('Keeping .ts:', e); }
+    if (!found) return plan;
+    this.hls.remux = found.state;
+    this.hls.done = 0;
+    const { init, slots } = reserveDuration(found.init);
+    this.hls.slots = slots;
+    return { ...plan, mode: 'remux', init, ext: found.ext, joined: both };
   }
 
   async planDash() {
@@ -619,9 +709,15 @@ class StreamTask extends BaseTask {
     this.hls.videoRep = video ? video.id : null;
     this.hls.audioRep = audio ? audio.id : 'none';
     this.hls.quality = video ? video.label : audio.label;
-    if ([video, audio].some(r => r && /webm/i.test(r.mimeType))) {
-      if (video && audio) throw fatal('This DASH stream uses WebM, which SwiftGet cannot join; only MP4-based streams are supported');
+    const isWebm = r => /webm/i.test(r.mimeType);
+    if (video && audio && isWebm(video) !== isWebm(audio)) {
+      // WebM and MP4 cannot share a file: take the sound that comes in the picture's format.
+      const fits = audios.filter(r => isWebm(r) === isWebm(video));
+      audio = fits.find(r => r.lang === audio.lang) || fits[0];
+      if (!audio) throw fatal('The picture and sound of this stream use different formats (WebM and MP4), which cannot be joined. Choose another quality.');
+      this.hls.audioRep = audio.id;
     }
+    const webm = isWebm(video || audio);
 
     const jobs = [];
     const inits = {};
@@ -632,7 +728,10 @@ class StreamTask extends BaseTask {
       if (s.init) inits[track] = await fetchBytes(s.init.url, s.init.range, sig);
       if (s.sidx) {
         const idx = await fetchBytes(s.sidx.url, s.sidx.range, sig);
-        segs = parseSidx(idx, s.sidx.range.offset).map(r => ({ url: s.sidx.url, range: { offset: r.offset, length: r.length }, time: r.time }));
+        if (webm) {
+          const { segmentStart, scale } = readInit(inits[track]);
+          segs = parseCues(idx, segmentStart, scale).map(r => ({ url: s.sidx.url, range: { offset: r.offset, length: r.length }, time: r.time }));
+        } else segs = parseSidx(idx, s.sidx.range.offset).map(r => ({ url: s.sidx.url, range: { offset: r.offset, length: r.length }, time: r.time }));
       }
       if (s.single && video && audio) throw fatal('This DASH stream stores each track as one plain file, which SwiftGet cannot join');
       for (const seg of segs) jobs.push({ track, url: seg.url, range: seg.range, time: seg.time });
@@ -641,8 +740,15 @@ class StreamTask extends BaseTask {
     let mode = 'mp4';
     if (video && audio) {
       if (!inits.v || !inits.a) throw new Error('Stream is missing its initialization segments');
-      init = mergeInits(inits.v, inits.a);
-      mode = 'mp4merge';
+      if (webm) {
+        const joined = joinInits(inits.v, inits.a);
+        init = joined.init;
+        mode = 'webm';
+        if (!this.hls.done || !this.hls.webm || this.hls.total !== jobs.length) Object.assign(this.hls, { done: 0, webm: joined.state });
+      } else {
+        init = mergeInits(inits.v, inits.a);
+        mode = 'mp4merge';
+      }
     } else {
       const rep = video || audio;
       const only = inits.v || inits.a || null;
@@ -654,7 +760,7 @@ class StreamTask extends BaseTask {
         init = cleanInit(only);
       }
     }
-    const ext = !video ? 'm4a' : /webm/i.test(video.mimeType) ? 'webm' : 'mp4';
+    const ext = webm ? 'webm' : video ? 'mp4' : 'm4a';
     return { jobs, init, mode, ext };
   }
 
@@ -702,7 +808,7 @@ class StreamTask extends BaseTask {
       if (this.hls.done) this.signature = this.hls.signature || this.signature;
       else { this.hls.slots = r.slots; this.hls.signature = this.signature; }
     }
-    return { jobs, init, mode, ext: mode === 'ts' || mode === 'tsmerge' ? 'ts' : 'mp4', audioCodecs };
+    return this.planTs({ jobs, init, mode, ext: mode === 'ts' || mode === 'tsmerge' ? 'ts' : 'mp4', audioCodecs });
   }
 
   // Init segments repeat for thousands of segments, so keep them.
@@ -747,7 +853,7 @@ class StreamTask extends BaseTask {
     // The container decides the extension; fix the name before the file is created.
     if (this.direct && !this.direct.diskName) this.direct.path = replaceExt(this.direct.path, plan.ext);
     this.extraPatch.fixExt = plan.ext;
-    this.extraPatch.mime = plan.ext === 'ts' ? 'video/mp2t' : 'video/mp4';
+    this.extraPatch.mime = { ts: 'video/mp2t', webm: 'video/webm', m4a: 'audio/mp4' }[plan.ext] || 'video/mp4';
 
     if (live) this.startLive(plan);
     else if (this.hls.total && this.hls.total !== this.jobs.length && this.hls.done) {
@@ -755,8 +861,13 @@ class StreamTask extends BaseTask {
       this.hls.done = 0;
       this.hls.written = 0;
     }
+    if (this.mode === 'remux') await this.startRemux();
+    if (this.mode === 'webm') {
+      this.webm = new WebmJoiner(this.hls.webm);
+      for (const t of ['v', 'a']) this.jobs.findLast(j => j.track === t).last = true;
+    }
     this.hls.total = live ? 0 : this.jobs.length;
-    this.hls.joined = this.mode === 'mp4merge' || this.mode === 'tsmerge';
+    this.hls.joined = ['mp4merge', 'tsmerge', 'webm'].includes(this.mode) || !!plan.joined;
 
     await this.openWriter();
     let offset = this.hls.done ? this.hls.written : 0;
@@ -788,8 +899,44 @@ class StreamTask extends BaseTask {
     await Promise.allSettled([...this.workers]);
     if (!this.stopped && this.hls.done === this.hls.total) {
       await this.saveSubtitles();
-      if (!this.stopped) await this.complete(null);
+      if (this.stopped) return;
+      this.writeEnding();
+      await this.complete(null);
     }
+  }
+
+  // The converter keeps the last picture back until the next one arrives. After a pause
+  // that picture is only in the segment before, so read that again.
+  async startRemux() {
+    this.remux = new Remuxer(this.hls.remux);
+    if (!this.hls.done || this.hls.live) return;
+    for (const track of ['v', 'a']) {
+      const n = this.hls.remux.back[track] || 0;
+      const jobs = n ? this.jobs.slice(0, this.hls.done).filter(j => j.track === track).slice(-n) : [];
+      const list = await Promise.all(jobs.map(async job => ({ data: await this.segment(job), gen: job.gen })));
+      if (list.length) this.remux.prime(track, list);
+    }
+  }
+
+  // What can only be written once everything is there: last picture, length, index.
+  writeEnding() {
+    let tail = null;
+    let patches = [];
+    if (this.mode === 'webm') ({ tail, patches } = this.webm.finish(this.offset));
+    if (this.mode === 'remux') {
+      tail = this.remux.finish();
+      patches = this.lengthPatches(Remuxer.seconds(this.remux.state()));
+    }
+    for (const p of patches) writerWrite(this.id, p.at, p.bytes);
+    if (tail && tail.length) writerWrite(this.id, this.offset, tail);
+  }
+
+  lengthPatches(seconds) {
+    return (this.hls.slots || []).map(s => {
+      const b = new Uint8Array(8);
+      new DataView(b.buffer).setBigUint64(0, BigInt(Math.round(Math.max(0, seconds) * s.scale)));
+      return { at: s.at, bytes: b };
+    });
   }
 
   // ---- live recording
@@ -964,6 +1111,7 @@ class StreamTask extends BaseTask {
         cursor: { last, epoch: Number(job.gen.split('/')[0]) }
       });
       if (this.ts) this.hls.ts = this.ts.state();
+      if (this.remux) this.hls.remux = this.remux.state();
       this.downloaded = this.offset;
       if (this.hls.limitMin && this.hls.seconds >= this.hls.limitMin * 60) {
         this.full = true;
@@ -985,11 +1133,10 @@ class StreamTask extends BaseTask {
   async closeRecording() {
     this.hls.endReason = this.ended;
     if (!this.hls.done) return this.fail(`${this.ended || 'Stopped'}. Nothing was recorded.`);
-    const { slots, clock } = this.hls;
-    for (const s of slots || []) {
-      const b = new Uint8Array(8);
-      new DataView(b.buffer).setBigUint64(0, BigInt(Math.round(Math.max(0, ...Object.values(clock.ends)) * s.scale)));
-      writerWrite(this.id, s.at, b);
+    if (this.remux) this.writeEnding();
+    else {
+      const seconds = this.hls.remux ? Remuxer.seconds(this.hls.remux) : Math.max(0, ...Object.values(this.hls.clock.ends));
+      for (const p of this.lengthPatches(seconds)) writerWrite(this.id, p.at, p.bytes);
     }
     await this.complete(null);
   }
@@ -1045,8 +1192,13 @@ class StreamTask extends BaseTask {
   }
 
   async segment(job, signal = this.abort.signal) {
+    if (job.ready) { // already fetched while planning
+      const data = job.ready;
+      job.ready = null;
+      return data;
+    }
     let data = await fetchBytes(job.url, job.range, signal);
-    await throttle(data.length);
+    await throttle(data.length, this.site);
     if (job.key && job.key.method === 'AES-128') {
       const k = await this.key(job.key.uri);
       data = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-CBC', iv: ivForSegment(job) }, k, data));
@@ -1057,6 +1209,10 @@ class StreamTask extends BaseTask {
   // Applied in write order, so it knows the exact output position.
   transform(job, data) {
     switch (this.mode) {
+      case 'remux':
+        return this.remux.push(job.track, data, job.gen);
+      case 'webm':
+        return this.webm.push(job.track, data, this.writeIdx, !!job.last, this.offset);
       case 'mp4':
         return rewriteFragments(data, null, this.offset, job.range ? job.range.offset : 0, this.mp4state);
       case 'mp4merge':
@@ -1150,10 +1306,12 @@ class StreamTask extends BaseTask {
         if (len) writerWrite(this.id, this.offset, data);
         this.offset += len;
         this.writeIdx++;
-        this.hls.done = this.writeIdx;
+        this.hls.done = this.webm ? this.webm.safe : this.writeIdx;
         this.hls.written = this.offset;
         this.hls.seq = this.mp4state.seq;
         if (this.ts) this.hls.ts = this.ts.state();
+        if (this.remux) this.hls.remux = this.remux.state();
+        if (this.webm) this.hls.webm = this.webm.state();
         this.downloaded = this.offset;
       }
     } catch (e) {
@@ -1281,7 +1439,7 @@ async function probe(url, type) {
     const looksHls = type === 'hls' || /\.m3u8(\?|#|$)/i.test(url);
     const looksDash = type === 'dash' || /\.mpd(\?|#|$)/i.test(url);
     const resp = await fetch(url, fetchOpts(ctrl.signal, looksHls || looksDash ? {} : { Range: 'bytes=0-' }));
-    if (!resp.ok) return { error: `Server responded ${resp.status}` };
+    if (!resp.ok) return { error: `Server responded ${resp.status}`, status: resp.status };
     const h = resp.headers;
     const ct = (h.get('content-type') || '').split(';')[0].toLowerCase();
     if (looksDash || ct.includes('dash+xml')) {
@@ -1322,6 +1480,27 @@ async function probe(url, type) {
   }
 }
 
+// ---------------------------------------------------------------- same file?
+// Before continuing from another address: same length, and the same bytes in the
+// first and last parts we already have.
+
+async function sameFile({ id, url, size, segments, direct }) {
+  const signal = AbortSignal.timeout(30000);
+  const have = segments.filter(s => s.pos > 0);
+  const file = await writerCall('file', id, { direct });
+  for (const s of new Set([have[0], have[have.length - 1]])) {
+    const n = Math.min(s.pos, 65536);
+    const r = await fetch(url, fetchOpts(signal, { Range: `bytes=${s.start}-${s.start + n - 1}` }));
+    if (!r.ok) throw new HttpError(r.status, r.statusText);
+    if (r.status !== 206) { r.body.cancel().catch(() => {}); return { same: false, why: 'The new link cannot be continued part-way' }; }
+    const m = /\/(\d+)\s*$/.exec(r.headers.get('content-range') || '');
+    if (!m || Number(m[1]) !== size) { r.body.cancel().catch(() => {}); return { same: false, why: 'The new link has a file of another size' }; }
+    const [ours, theirs] = (await Promise.all([file.slice(s.start, s.start + n).arrayBuffer(), r.arrayBuffer()])).map(b => new Uint8Array(b));
+    if (ours.length !== theirs.length || ours.some((x, i) => x !== theirs[i])) return { same: false, why: 'The new link has a different file' };
+  }
+  return { same: true };
+}
+
 // ---------------------------------------------------------------- sniff
 // Reads only the first bytes of a response to recognise HLS/DASH playlists
 // that the server labels with a misleading or missing content type.
@@ -1357,7 +1536,13 @@ async function sniff(url) {
 
 async function startTask(rec, o) {
   if (o) opts = { ...opts, ...o };
-  if (tasks.has(rec.id)) return;
+  const old = tasks.get(rec.id);
+  if (old && !old.pausing) return;
+  if (old) {
+    // Resumed while the pause was still finishing: continue from where that ends.
+    Object.assign(rec, await old.pausing);
+    if (tasks.has(rec.id)) return;
+  }
   const task = rec.type === 'hls' || rec.type === 'dash' ? new StreamTask(rec) : new HttpTask(rec);
   tasks.set(rec.id, task);
   try {
@@ -1378,7 +1563,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'pause': {
         const t = tasks.get(msg.id);
         if (!t) return { ok: true };
-        return { ok: true, state: await t.pause() };
+        t.pausing = t.pausing || t.pause().then(state => ({ ...state, ...t.disk }));
+        return { ok: true, state: await t.pausing };
       }
       case 'finish': {
         const t = tasks.get(msg.id);
@@ -1403,6 +1589,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       case 'probe':
         return probe(msg.url, msg.type);
+      case 'sameFile':
+        return sameFile(msg);
       case 'sniff':
         return sniff(msg.url);
       case 'saveText':

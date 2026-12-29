@@ -22,6 +22,16 @@
   textarea { min-height: 80px; resize: vertical; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
   .days { display: flex; gap: 4px; flex-wrap: wrap; }
   .days label { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 12px; width: 34px; }
+  .tbl { width: 100%; border-collapse: collapse; margin: 4px 0 8px; }
+  .tbl th { text-align: left; font-weight: 400; font-size: 12px; color: var(--fg2); }
+  .tbl td { padding: 3px 6px 3px 0; }
+  .tbl td:last-child { width: 40px; padding-right: 0; }
+  .tbl button { padding: 5px 10px; }
+  .tbl input[type=number] { width: 100%; }
+  .hint { color: var(--fg2); font-size: 12px; margin: 4px 0 8px; }
+  #login-form { display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 8px; align-items: center; padding-bottom: 12px; }
+  #login-form label { grid-column: 1 / -1; display: flex; gap: 6px; align-items: center; color: var(--fg2); }
+  .opt select { width: 160px; }
   .bar-actions { position: sticky; bottom: 0; display: flex; gap: 8px; justify-content: flex-end; align-items: center; padding: 12px 0; background: var(--bg2); }
   #saved { color: var(--ok); margin-right: auto; opacity: 0; transition: opacity .3s; }
 </style>
@@ -30,6 +40,10 @@
 <main>
   <h1><img src="icons/icon48.png" alt="">SwiftGet Options</h1>
 
+  <div class="card">
+    <h2>General</h2>
+    <label class="opt"><span class="txt">Language</span><select data-k="language"><option value="auto">Same as Chrome</option></select></label>
+  </div>
   <div class="card">
     <h2>Download capture</h2>
     <label class="opt"><span class="txt">Take over browser downloads<small>Downloads of the file types below are handed to SwiftGet. Hold Alt while clicking a link to skip.</small></span><span class="switch"><input type="checkbox" data-k="capture"><span></span></span></label>
@@ -54,6 +68,26 @@
     <label class="opt"><span class="txt">Retries per connection</span><input type="number" min="0" max="50" data-k="retries"></label>
   </div>
 
+  <div class="card" id="rules-card">
+    <h2>Rules for websites</h2>
+    <p class="hint">Applied to downloads from these websites and from pages on them. Leave a field empty to use the normal setting. The folder is inside your download folder.</p>
+    <table class="tbl"><thead><tr><th>Website</th><th>Folder</th><th style="width:100px">Connections</th><th style="width:120px">Speed limit (KB/s)</th><th></th></tr></thead><tbody id="rules"></tbody></table>
+    <button id="add-rule" style="margin-bottom:12px">Add a rule</button>
+  </div>
+  <div class="card" id="logins-card">
+    <h2>Site logins</h2>
+    <p class="hint">For servers that ask for a user name and password with a small sign-in window. Websites with a normal login page don't need this: just log in to them in Chrome.</p>
+    <table class="tbl"><tbody id="logins"></tbody></table>
+    <form id="login-form" autocomplete="off">
+      <input type="text" id="login-host" placeholder="files.example.com" aria-label="Website" spellcheck="false">
+      <input type="text" id="login-user" placeholder="User name" autocomplete="off" spellcheck="false">
+      <input type="password" id="login-password" placeholder="Password" autocomplete="off">
+      <button>Add</button>
+      <label><input type="checkbox" id="login-remember"> Remember on this computer (otherwise until Chrome closes)</label>
+    </form>
+    <p class="err" id="login-note"></p>
+    <p class="hint">Remembered passwords are stored encrypted, but anyone who can use your Chrome could still sign in with them. They are only sent to the exact address you enter, and are not part of a backup. On an address that starts with http:// a password travels unprotected.</p>
+  </div>
   <div class="card" id="scheduler">
     <h2>Scheduler</h2>
     <label class="opt"><span class="txt">Start the queue at a set time<small>Starts everything you added with "Download later". Chrome must be open and the computer awake.</small><small id="sched-state"></small></span><span class="switch"><input type="checkbox" data-k="schedule"><span></span></span></label>
@@ -70,6 +104,7 @@
       <small id="folder-state"></small></span>
       <span style="display:flex;gap:8px;align-items:center"><button id="pick-folder">Choose folder…</button><button id="grant-folder" hidden>Grant access</button><span class="switch"><input type="checkbox" id="direct-toggle"><span></span></span></span></div>
     <label class="opt"><span class="txt">Save into category folders<small>e.g. Downloads/Video, Downloads/Compressed. Uses Chrome's download folder.</small></span><span class="switch"><input type="checkbox" data-k="categoryFolders"><span></span></span></label>
+    <label class="opt"><span class="txt">Calculate the SHA-256 checksum of every download<small>A fingerprint to compare with the one on the website. Large files take a little longer to finish.</small></span><span class="switch"><input type="checkbox" data-k="hashFiles"><span></span></span></label>
   </div>
 
   <div class="card">
@@ -79,9 +114,15 @@
     <label class="opt"><span class="txt">Ignore media files smaller than (KB)</span><input type="number" min="0" data-k="grabberMinKB"></label>
     <label class="opt"><span class="txt">Check up to this many unlabelled responses per page for hidden playlists</span><input type="number" min="0" max="500" data-k="sniffPerPage"></label>
     <label class="opt"><span class="txt">Only check responses smaller than (KB)</span><input type="number" min="16" data-k="sniffMaxKB"></label>
+    <label class="opt"><span class="txt">Save .ts streams as MP4<small>Plays in more players, without any loss of quality. Streams that don't fit into MP4 stay .ts.</small></span><span class="switch"><input type="checkbox" data-k="tsToMp4"><span></span></span></label>
     <label class="opt"><span class="txt">Also save subtitles from streams (.vtt next to the video)</span><span class="switch"><input type="checkbox" data-k="subtitles"><span></span></span></label>
   </div>
 
+  <div class="card">
+    <h2>Backup</h2>
+    <div class="opt"><span class="txt">Save your options and download list to a file, or bring them back<small>Downloaded files, passwords and the folder you chose for saving are not included. Private links in your list are, so keep the file to yourself.</small></span>
+      <span style="display:flex;gap:8px"><button id="export">Export…</button><button id="import">Import…</button><input type="file" id="import-file" accept=".json,application/json" hidden></span></div>
+  </div>
   <div class="bar-actions">
     <span id="saved">Saved</span>
     <button id="reset">Restore defaults</button>

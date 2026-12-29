@@ -8,6 +8,11 @@ import {
 } from './lib/util.js';
 import { describeVariant } from './lib/hls.js';
 import { currentWindow, nextChange } from './lib/schedule.js';
+import { setLanguage, t, tx } from './lib/i18n.js';
+import { ruleFor, cleanRules } from './lib/rules.js';
+import { makeBackup, readBackup } from './lib/backup.js';
+import { credentialsFor, listLogins, setLogin, removeLogin } from './lib/logins.js';
+import { parseChecksum } from './lib/hash.js';
 
 const EXT_ID = chrome.runtime.id;
 const MANAGER_URL = chrome.runtime.getURL('manager.html');
@@ -20,6 +25,10 @@ const progressWindows = new Map();    // download id -> window id
 const logByTab = new Map();           // tabId -> [detection log entries]
 const sniffCount = new Map();         // tabId -> content checks done on this page
 let bypassUntil = 0;
+let relinkWait = null;                // { id, until }: the next matching download is a new link for this one
+
+// Page scripts never need the extension's storage, so keep it out of their reach.
+chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {});
 
 // ---------------------------------------------------------------- state
 
@@ -27,11 +36,13 @@ const ready = (async () => {
   const data = await chrome.storage.local.get(['settings', 'downloads']);
   settings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
   typePatterns = fileTypePatterns(settings.fileTypes);
+  setLanguage(settings.language);
   for (const rec of Object.values(data.downloads || {})) downloads.set(rec.id, rec);
   const sess = await chrome.storage.session.get(null);
   for (const [tab, items] of Object.entries(sess.media || {})) mediaByTab.set(Number(tab), items);
   for (const [id, win] of Object.entries(sess.progressWindows || {})) progressWindows.set(id, win);
   bypassUntil = sess.bypassUntil || 0;
+  relinkWait = sess.relinkWait || null;
   for (const [key, val] of Object.entries(sess)) {
     if (!key.startsWith('log_')) continue;
     const tabId = Number(key.slice(4));
@@ -101,6 +112,7 @@ function update(rec, now = false) {
 
 function savePathFor(rec) {
   const name = sanitizeFilename(rec.filename);
+  if (rec.folder) return `${rec.folder}/${name}`; // set by a rule for the website
   return settings.categoryFolders && rec.category && rec.category !== 'General'
     ? `${rec.category}/${name}` : name;
 }
@@ -159,7 +171,11 @@ async function engine(msg) {
 }
 
 function engineOpts() {
-  return { speedLimitKB: settings.speedLimitKB, retries: settings.retries, checkpointMs: settings.checkpointMs || 60000, subtitles: settings.subtitles !== false, liveIdleMs: settings.liveIdleMs || 0 };
+  return {
+    speedLimitKB: settings.speedLimitKB, retries: settings.retries, checkpointMs: settings.checkpointMs || 60000, subtitles: settings.subtitles !== false, liveIdleMs: settings.liveIdleMs || 0,
+    tsToMp4: settings.tsToMp4 !== false, hashFiles: !!settings.hashFiles,
+    siteLimits: Object.fromEntries((settings.siteRules || []).filter(r => r.speedKB).map(r => [r.site, r.speedKB]))
+  };
 }
 
 // ---------------------------------------------------------------- referer rules
@@ -192,15 +208,31 @@ function clearRefererRule(rec) {
   chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [rec.ruleId] }).catch(() => {});
 }
 
-async function probeWithReferer(url, type, referrer) {
-  const tmp = { ruleId: 1 + Math.floor(Math.random() * 2e9), url, referrer, type: type === 'hls' || type === 'dash' ? type : 'http' };
+async function withReferer(req, fn) {
+  const tmp = { ruleId: 1 + Math.floor(Math.random() * 2e9), ...req };
   await setRefererRule(tmp);
   try {
-    return await engine({ cmd: 'probe', url, type });
+    return await fn();
   } finally {
     clearRefererRule(tmp);
   }
 }
+
+const probeWithReferer = (url, type, referrer) =>
+  withReferer({ url, referrer, type: type === 'hls' || type === 'dash' ? type : 'http' }, () => engine({ cmd: 'probe', url, type }));
+
+// ---------------------------------------------------------------- site logins
+// Chrome does the sign-in itself (Basic, Digest), so a password only ever goes to the
+// server it was saved for. Only SwiftGet's own requests are answered, never a page's.
+
+const triedLogin = new Set(); // requests already answered once: a second question means "wrong"
+chrome.webRequest.onAuthRequired.addListener((details, done) => {
+  const mine = details.tabId < 0 && details.initiator === `chrome-extension://${EXT_ID}`;
+  if (!mine || details.isProxy || triedLogin.has(details.requestId)) return done({});
+  triedLogin.add(details.requestId);
+  if (triedLogin.size > 500) triedLogin.clear();
+  credentialsFor(details.url).then(c => done(c ? { authCredentials: c } : {}), () => done({}));
+}, { urls: ['http://*/*', 'https://*/*'] }, ['asyncBlocking']);
 
 // ---------------------------------------------------------------- scheduler / actions
 
@@ -295,6 +327,9 @@ async function startTask(rec) {
   rec.lastTry = Date.now();
   rec.error = null;
   rec.speed = 0;
+  rec.checking = false;
+  const rule = ruleFor(settings.siteRules, rec.url, rec.pageUrl);
+  rec.site = rule ? rule.site : null; // for the speed limit of that website
   update(rec, true);
   await setRefererRule(rec);
   try {
@@ -308,6 +343,7 @@ function createRecord(info) {
   const type = info.type === 'hls' || info.type === 'dash' ? info.type : 'http';
   let filename = info.filename ? String(info.filename) : filenameFromUrl(info.url);
   filename = sanitizeFilename(ensureExtension(filename, info.mime));
+  const rule = ruleFor(settings.siteRules, info.url, info.pageUrl || info.referrer);
   const rec = {
     id: newId(),
     url: info.url,
@@ -318,13 +354,14 @@ function createRecord(info) {
     filename,
     nameLocked: !!info.nameLocked,
     category: info.category || categoryFor(filename),
+    folder: rule ? rule.folder : '',
     savePath: '',
     size: info.size || null,
     mime: info.mime || '',
     downloaded: 0,
     resumable: null,
     segments: [],
-    connections: Math.max(1, Math.min(32, Number(info.connections) || settings.connections)),
+    connections: Math.max(1, Math.min(32, Number(info.connections) || (rule && rule.connections) || settings.connections)),
     hls: type !== 'http' ? freshStream({
       variantUrl: info.variantUrl || null, audioUrl: info.audioUrl, videoRep: info.videoRep, audioRep: info.audioRep, subChoice: info.subChoice,
       live: info.live || undefined, from: info.from, limitMin: Number(info.limitMin) || undefined
@@ -343,6 +380,7 @@ function createRecord(info) {
     chromeDownloadId: null,
     ruleId: 1 + Math.floor(Math.random() * 2e9),
     description: info.description || '',
+    expected: parseChecksum(info.checksum) ? String(info.checksum).trim() : '',
     captured: !!info.captured,
     handoff: false
   };
@@ -358,8 +396,9 @@ async function addDownload(info, startNow, quiet = false) {
     rec.status = 'waiting';
     if (settings.showProgress && !quiet) openProgress(rec.id);
   }
-  update(rec, true);
-  if (startNow) schedule();
+  if (!quiet) update(rec, true);
+  else { persist(); broadcast({ type: 'update', rec }); }
+  if (startNow && !quiet) schedule();
   return rec;
 }
 
@@ -385,6 +424,7 @@ async function pauseDownload(id) {
   update(rec, true);
   try {
     const res = await engine({ cmd: 'pause', id });
+    if (rec.status !== 'paused') return; // resumed meanwhile; the engine carries on from there
     if (res && res.state) {
       Object.assign(rec, res.state);
       if (rec.direct) rec.checkpoint = { downloaded: rec.downloaded, segments: rec.segments, hls: rec.hls };
@@ -454,7 +494,7 @@ async function redownload(id) {
     diskName: null, diskPath: null, checkpoint: null, localPath: null, handoff: false, handoffPending: false,
     direct: !!(settings.directSave && settings.directFolder),
     downloaded: 0, segments: [], resumable: null, finalUrl: null, completedAt: null,
-    chromeDownloadId: null, error: null, speed: 0, eta: null, status: 'waiting',
+    chromeDownloadId: null, error: null, speed: 0, eta: null, status: 'waiting', check: undefined, checking: false, imported: undefined,
     hls: rec.type !== 'http' ? freshStream(rec.hls) : null
   });
   rec.savePath = savePathFor(rec);
@@ -528,7 +568,7 @@ async function onEngineEvent(msg) {
     if (settings.notify) {
       chrome.notifications.create('err-' + rec.id, {
         type: 'basic', iconUrl: 'icons/icon128.png',
-        title: 'Download failed', message: `${rec.filename}\n${rec.error}`
+        title: t('Download failed'), message: `${rec.filename}\n${tx(rec.error)}`
       });
     }
   } else if (msg.type === 'complete') {
@@ -728,7 +768,7 @@ function onCompleted(rec) {
   if (settings.notify) {
     chrome.notifications.create('done-' + rec.id, {
       type: 'basic', iconUrl: 'icons/icon128.png',
-      title: isLive(rec) ? 'Recording saved' : 'Download complete', message: rec.filename
+      title: rec.check && rec.check.ok === false ? t('The file differs from its checksum') : isLive(rec) ? t('Recording saved') : t('Download complete'), message: rec.filename
     });
   }
   // No pop-ups for scheduled downloads: nobody may be there to close them.
@@ -780,6 +820,7 @@ async function handleDetermining(item, suggest) {
       }
       return;
     }
+    if (await takeNewLink(item, suggest)) return;
     if (shouldCapture(item)) {
       suggest();
       await chrome.downloads.cancel(item.id).catch(() => {});
@@ -803,6 +844,56 @@ async function handleDetermining(item, suggest) {
     console.warn('Capture error', e);
     try { suggest(); } catch { /* already suggested */ }
   }
+}
+
+// ---------------------------------------------------------------- new link for a stopped download
+
+// Continues a download from another address. When that is not the same file, returns
+// { differs } unless restart is set, which downloads the new one from the beginning.
+async function relink(id, url, { restart = false, referrer } = {}) {
+  const rec = downloads.get(id);
+  if (!rec || rec.status === 'completed') throw new Error('This download has already finished');
+  if (!/^https?:\/\//i.test(url || '')) throw new Error('Enter a valid http(s) URL.');
+  if (isRecording(rec)) throw new Error('Stop the recording first');
+  if (isActive(rec) || rec.status === 'waiting') await pauseDownload(id);
+  if (relinkWait && relinkWait.id === id) waitForLink(null);
+  const started = rec.type === 'http' && !rec.handoff && rec.resumable && rec.downloaded > 0;
+  if (started && !restart) {
+    const res = await withReferer({ url, referrer: referrer || rec.referrer, type: 'http' }, () => engine({
+      cmd: 'sameFile', id, url, size: rec.size, segments: rec.segments, direct: directInfo(rec)
+    }));
+    if (!res || res.error) throw new Error((res && res.error) || 'Could not check the file.');
+    if (!res.same) return { differs: true, why: res.why };
+  }
+  rec.url = url;
+  rec.finalUrl = null;
+  if (referrer) rec.referrer = referrer;
+  byHand(id);
+  if (restart || rec.handoff) await redownload(id);
+  else await resumeDownload(id);
+  return { ok: true };
+}
+
+function waitForLink(id) {
+  relinkWait = id ? { id, until: Date.now() + 10 * 60 * 1000 } : null;
+  chrome.storage.session.set({ relinkWait });
+}
+
+// "Get it from the page": the next download that can be this file gives its link.
+async function takeNewLink(item, suggest) {
+  if (!relinkWait) return false;
+  const rec = downloads.get(relinkWait.id);
+  if (!rec || rec.status === 'completed' || Date.now() > relinkWait.until) { waitForLink(null); return false; }
+  const url = item.finalUrl || item.url;
+  if (item.incognito || Date.now() < bypassUntil || !/^https?:/i.test(url) || wasPosted(item.url) || wasPosted(url)) return false;
+  if (item.totalBytes > 0 && rec.size && item.totalBytes !== rec.size) return false; // another file
+  suggest();
+  await chrome.downloads.cancel(item.id).catch(() => {});
+  chrome.downloads.erase({ id: item.id }).catch(() => {});
+  const res = await relink(rec.id, url, { referrer: item.referrer }).catch(e => ({ error: e.message }));
+  if (res.ok) openProgress(rec.id);
+  else openDialog({ url, referrer: item.referrer, size: item.totalBytes > 0 ? item.totalBytes : null, mime: item.mime });
+  return true;
 }
 
 function shouldCapture(item) {
@@ -844,7 +935,7 @@ async function openPopupWindow(url, width, height) {
 async function openDialog(info) {
   const token = newId();
   await chrome.storage.session.set({ ['dlg_' + token]: info });
-  openPopupWindow(`dialog.html?t=${token}`, 600, 470);
+  openPopupWindow(`dialog.html?t=${token}`, 600, 530);
 }
 
 async function openProgress(id) {
@@ -1106,13 +1197,16 @@ function formatDur(s) {
   return (h ? `${h}:${String(m).padStart(2, '0')}` : `${m}`) + `:${String(sec).padStart(2, '0')}`;
 }
 
+// The button over players runs inside web pages, which cannot load the translations.
+const buttonLabels = () => ({ download: t('Download video'), title: t('Download this video with SwiftGet'), hide: t('Hide') });
+
 let mediaPersistTimer = null;
 function mediaChanged(tabId) {
   const visible = visibleMedia(tabId);
   chrome.action.setBadgeBackgroundColor({ tabId, color: '#1a73e8' }).catch(() => {});
   chrome.action.setBadgeText({ tabId, text: visible.length ? String(visible.length) : '' }).catch(() => {});
   if (settings.grabberButton) {
-    chrome.tabs.sendMessage(tabId, { type: 'media', items: visible }).catch(() => {});
+    chrome.tabs.sendMessage(tabId, { type: 'media', items: visible, labels: buttonLabels() }).catch(() => {});
   }
   broadcast({ type: 'media', tabId });
   clearTimeout(mediaPersistTimer);
@@ -1179,12 +1273,17 @@ function mediaToInfo(item) {
 
 // ---------------------------------------------------------------- context menus
 
+const MENUS = [
+  ['sg-link', 'Download with SwiftGet', ['link']],
+  ['sg-media', 'Download this media with SwiftGet', ['video', 'audio', 'image']],
+  ['sg-all', 'Download all links with SwiftGet', ['page', 'selection']],
+  ['sg-manager', 'Open SwiftGet manager', ['action']]
+];
+
 chrome.runtime.onInstalled.addListener(async details => {
+  await ready;
   chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({ id: 'sg-link', title: 'Download with SwiftGet', contexts: ['link'] });
-    chrome.contextMenus.create({ id: 'sg-media', title: 'Download this media with SwiftGet', contexts: ['video', 'audio', 'image'] });
-    chrome.contextMenus.create({ id: 'sg-all', title: 'Download all links with SwiftGet', contexts: ['page', 'selection'] });
-    chrome.contextMenus.create({ id: 'sg-manager', title: 'Open SwiftGet manager', contexts: ['action'] });
+    for (const [id, title, contexts] of MENUS) chrome.contextMenus.create({ id, title: t(title), contexts });
   });
   if (details.reason === 'install') {
     // Inject the content script into tabs that were already open.
@@ -1210,7 +1309,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       else {
         chrome.notifications.create({
           type: 'basic', iconUrl: 'icons/icon128.png', title: 'SwiftGet',
-          message: 'This media is streamed. Play it for a few seconds, then use the "Download video" button or the toolbar popup.'
+          message: t('This media is streamed. Play it for a few seconds, then use the "Download video" button or the toolbar popup.')
         });
       }
     }
@@ -1254,6 +1353,44 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return true;
 });
 
+async function applySettings(patch) {
+  settings = { ...settings, ...patch };
+  settings.siteRules = cleanRules(settings.siteRules);
+  typePatterns = fileTypePatterns(settings.fileTypes);
+  setLanguage(settings.language);
+  for (const [id, title] of MENUS) chrome.contextMenus.update(id, { title: t(title) }, () => chrome.runtime.lastError);
+  await chrome.storage.local.set({ settings });
+  chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] }).then(ctx => {
+    if (ctx.length) engine({ cmd: 'settings', opts: engineOpts() }).catch(() => {});
+  });
+  broadcast({ type: 'settings', settings });
+  schedule();
+  schedulerTick();
+}
+
+// Adds what is not in the list yet. Unfinished downloads come back as paused and start
+// from the beginning, because a backup does not contain partial files.
+async function importBackup(text) {
+  const { settings: incoming, downloads: list } = readBackup(text);
+  await applySettings(incoming);
+  let added = 0;
+  for (const r of list) {
+    if (r.id && downloads.has(r.id)) continue;
+    const rec = createRecord({ ...r.stream, ...r, checksum: r.expected, nameLocked: true });
+    Object.assign(rec, {
+      id: r.id || newId(), folder: r.folder, createdAt: r.createdAt || Date.now(), completedAt: r.completedAt,
+      status: r.completed ? 'completed' : r.queued ? 'queued' : 'paused', imported: true
+    });
+    if (r.completed) Object.assign(rec, { downloaded: r.size || 0, localPath: r.localPath, check: r.check });
+    rec.savePath = savePathFor(rec);
+    downloads.set(rec.id, rec);
+    broadcast({ type: 'update', rec });
+    added++;
+  }
+  persist(true);
+  return { added, skipped: list.length - added };
+}
+
 async function handleCommand(msg, sender) {
   await ready;
   switch (msg.cmd) {
@@ -1267,6 +1404,8 @@ async function handleCommand(msg, sender) {
     }
     case 'addMany': {
       for (const info of msg.items) await addDownload(info, msg.start !== false, true);
+      persist(true);
+      schedule();
       return { ok: true };
     }
     case 'pause':
@@ -1334,30 +1473,45 @@ async function handleCommand(msg, sender) {
     case 'openManager':
       await openManager();
       return;
+    case 'openBatch':
+      await openPopupWindow('batch.html', 760, 600);
+      return;
     case 'openDialog':
       await openDialog(msg.info || {});
       return;
     case 'getSettings':
       return { settings };
     case 'setSettings': {
-      settings = { ...settings, ...msg.settings };
-      typePatterns = fileTypePatterns(settings.fileTypes);
-      await chrome.storage.local.set({ settings });
-      chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] }).then(ctx => {
-        if (ctx.length) engine({ cmd: 'settings', opts: engineOpts() }).catch(() => {});
-      });
-      broadcast({ type: 'settings', settings });
-      schedule();
-      schedulerTick();
+      await applySettings(msg.settings);
       return { settings };
     }
+    case 'relink':
+      return relink(msg.id, msg.url, { restart: !!msg.restart });
+    case 'waitForLink': {
+      const rec = downloads.get(msg.id);
+      if (!rec || !rec.pageUrl) throw new Error('The page of this download is not known');
+      waitForLink(msg.id);
+      await chrome.tabs.create({ url: rec.pageUrl });
+      return;
+    }
+    case 'listLogins':
+      return { logins: await listLogins() };
+    case 'setLogin':
+      return { host: await setLogin(msg.host, msg.user, msg.password, !!msg.remember) };
+    case 'removeLogin':
+      await removeLogin(msg.host);
+      return;
+    case 'export':
+      return { backup: makeBackup(settings, downloads.values()) };
+    case 'import':
+      return importBackup(msg.text);
     case 'bypass':
       bypassUntil = Date.now() + 4000;
       chrome.storage.session.set({ bypassUntil });
       return;
     case 'getMedia': {
       const tabId = msg.tabId ?? (sender.tab && sender.tab.id);
-      return { items: tabId !== undefined ? visibleMedia(tabId) : [], settings };
+      return { items: tabId !== undefined ? visibleMedia(tabId) : [], settings, labels: buttonLabels() };
     }
     case 'downloadMedia': {
       const tabId = msg.tabId ?? (sender.tab && sender.tab.id);

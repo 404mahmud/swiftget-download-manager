@@ -128,7 +128,18 @@ async function remove(id, direct) {
   try { await dir.removeEntry(tempName(id)); } catch { /* not found */ }
 }
 
-self.onmessage = async e => {
+// One operation at a time per download: a pause can arrive while the file is still being
+// opened, and a second open must not overlap the first.
+const busy = new Map(); // id -> the last operation still running
+self.onmessage = e => {
+  const { id } = e.data;
+  const before = busy.get(id);
+  const p = before ? before.then(() => handle(e)) : handle(e);
+  busy.set(id, p);
+  p.then(() => { if (busy.get(id) === p) busy.delete(id); });
+};
+
+async function handle(e) {
   const { op, id, reqId } = e.data;
   try {
     let result;
@@ -186,6 +197,15 @@ self.onmessage = async e => {
         result = (await h.fh.getFile()).size;
         break;
       }
+      case 'file': {
+        // The finished or paused file itself, for checking it.
+        const direct = e.data.direct;
+        if (direct) {
+          const { dirs, name } = splitPath(direct);
+          result = await (await (await walk(await folderRoot(), dirs, false)).getFileHandle(name)).getFile();
+        } else result = await (await (await opfs()).getFileHandle(tempName(id))).getFile();
+        break;
+      }
       case 'delete':
         await remove(id, e.data.direct);
         break;
@@ -197,4 +217,4 @@ self.onmessage = async e => {
     if (reqId !== undefined) self.postMessage({ reqId, ok: false, error: err.message });
     else self.postMessage({ op: 'writeError', id, error: err.message });
   }
-};
+}
