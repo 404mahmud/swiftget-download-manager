@@ -127,21 +127,21 @@ try {
   r = (await ui({ cmd: 'get', id: h1 })).rec;
   check('HLS completes', r.status === 'completed', r.error || '');
   const lang = await h.evalIn(mgr, 'navigator.language');
-  const enFile = path.join(h.dl, 'Video', 'show.en.vtt');
-  check(`auto subtitle = browser language (${lang})`, fs.existsSync(enFile) && !fs.existsSync(path.join(h.dl, 'Video', 'show.fr.vtt')), (r.subtitles || []).join(','));
+  const enFile = path.join(h.dl, 'Video', 'show.en.srt');
+  check(`auto subtitle = browser language (${lang})`, fs.existsSync(enFile) && !fs.existsSync(path.join(h.dl, 'Video', 'show.fr.srt')), (r.subtitles || []).join(','));
   const en = fs.existsSync(enFile) ? fs.readFileSync(enFile, 'utf8') : '';
-  check('segments joined with timestamp maps applied', /00:00:01.000 --> 00:00:02.500\nen line 1/.test(en) && /00:00:05.000 --> 00:00:06.500\nen line 1/.test(en), JSON.stringify(en));
+  check('segments joined with timestamp maps applied', /00:00:01,000 --> 00:00:02,500\nen line 1/.test(en) && /00:00:05,000 --> 00:00:06,500\nen line 1/.test(en), JSON.stringify(en));
 
   const { id: h2 } = await ui({ cmd: 'add', info: { url: base + '/hls/master.m3u8', type: 'hls', filename: 'all.ts', nameLocked: true, subChoice: 'all' }, start: true });
   await waitFor(x => x.id === h2); await sleep(800);
-  check('"All subtitles" saves every track', ['en', 'fr'].every(l => fs.existsSync(path.join(h.dl, 'Video', `all.${l}.vtt`))));
+  check('"All subtitles" saves every track', ['en', 'fr'].every(l => fs.existsSync(path.join(h.dl, 'Video', `all.${l}.srt`))));
   const { id: h3 } = await ui({ cmd: 'add', info: { url: base + '/hls/master.m3u8', type: 'hls', filename: 'nosubs.ts', nameLocked: true, subChoice: 'none' }, start: true });
   await waitFor(x => x.id === h3); await sleep(800);
-  check('"No subtitles" saves none', !fs.readdirSync(path.join(h.dl, 'Video')).some(f => f.startsWith('nosubs.') && f.endsWith('.vtt')));
+  check('"No subtitles" saves none', !fs.readdirSync(path.join(h.dl, 'Video')).some(f => f.startsWith('nosubs.') && f.endsWith('.srt')));
 
   const { id: d1 } = await ui({ cmd: 'add', info: { url: base + '/dash/m.mpd', type: 'dash', filename: 'film.mp4', nameLocked: true, subChoice: 'sub-de' }, start: true });
   r = await waitFor(x => x.id === d1); await sleep(800);
-  const de = path.join(h.dl, 'Video', 'film.de.vtt');
+  const de = path.join(h.dl, 'Video', 'film.de.srt');
   check('DASH WebVTT track saved', r.status === 'completed' && fs.existsSync(de) && fs.readFileSync(de, 'utf8').includes('Guten Tag'), r.error || '');
   check('DASH video bytes intact', same(path.join(h.dl, 'Video', 'film.mp4'), Buffer.concat(SEG)));
 
@@ -205,9 +205,9 @@ try {
   r = (await ui({ cmd: 'get', id: d2 })).rec;
   const sub = await h.evalIn(mgr, `(async () => {
     const d = await (await (await navigator.storage.getDirectory()).getDirectoryHandle('picked')).getDirectoryHandle('Video');
-    return (await (await d.getFileHandle('film.de.vtt')).getFile()).text();
+    return (await (await d.getFileHandle('film.de.srt')).getFile()).text();
   })()`).catch(e => 'ERR ' + e.message);
-  check('direct mode: subtitles written into the folder', /Guten Tag/.test(sub) && (r.subtitles || [])[0] === 'picked/Video/film.de.vtt', (r.subtitles || []).join(','));
+  check('direct mode: subtitles written into the folder', /Guten Tag/.test(sub) && (r.subtitles || [])[0] === 'picked/Video/film.de.srt', (r.subtitles || []).join(','));
   const dls = await h.evalIn(mgr, `chrome.downloads.search({}).then(l => l.map(d => [d.url.slice(0, 60), d.filename, d.state, d.error || '', d.byExtensionId || ''].join(' | ')))`);
   console.log('--- chrome downloads ---\n' + dls.join('\n'));
   const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(d, e.name)) : [path.relative(h.dl, path.join(d, e.name))]);

@@ -1,9 +1,10 @@
 // TS -> MP4 converter and WebM joiner, checked sample by sample against the source clips.
 import fs from 'node:fs';
 import path from 'node:path';
-import { Remuxer, parseSps } from '../lib/remux.js';
+import { Remuxer, parseSps, parseHevcSps } from '../lib/remux.js';
 import { WebmJoiner, joinInits, readInit, readBlocks, elements, parseCues } from '../lib/webm.js';
 import { concat } from '../lib/mp4.js';
+import * as tsLib from '../lib/ts.js';
 import { makeSegments, samplesOf, TsMuxer, toAdts } from './ts-mux.mjs';
 
 const [, , , , MEDIA] = process.argv;
@@ -113,9 +114,60 @@ const reorder = Buffer.concat([mux.tables(), ...pics.map((s, i) => mux.pes(true,
 const br = convert([reorder]);
 check('display order of B-frames kept', br.v.map(s => (s.dts + s.cts) / 3000).join() === order.join(), br.v.map(s => (s.dts + s.cts) / 3000).join());
 
-check('Dolby sound: stays .ts', Remuxer.plan(makeSegments(vf, af, { muxer: new TsMuxer({ audioType: 0x81 }) }).ts[0], null) === null);
+check('sound that is not what it says: stays .ts', Remuxer.plan(makeSegments(vf, af, { muxer: new TsMuxer({ audioType: 0x81 }) }).ts[0], null) === null);
 check('other picture formats: stay .ts', Remuxer.plan(makeSegments(vf, af, { muxer: new TsMuxer({ videoType: 0x24 }) }).ts[0], null) === null);
 check('unknown data: stays as it is', Remuxer.plan(new Uint8Array(5000).fill(7), null) === null);
+// ---- HEVC and Dolby. The frames are made up, only their headers count.
+class Put { constructor() { this.b = []; } bits(v, n) { for (let i = n - 1; i >= 0; i--) this.b.push(Math.floor(v / 2 ** i) % 2); return this; } ue(v) { const n = Math.floor(Math.log2(v + 1)); return this.bits(0, n).bits(v + 1, n + 1); }
+  bytes() { const b = [...this.b]; while (b.length % 8) b.push(0); const o = []; for (let i = 0; i < b.length; i += 8) o.push(parseInt(b.slice(i, i + 8).join(''), 2)); return o; } }
+const escape = list => { const o = []; for (const x of list) { if (x <= 3 && o.length > 1 && !o.at(-1) && !o.at(-2)) o.push(3); o.push(x); } return o; };
+const hSps = Buffer.from([0x42, 1, ...escape(new Put().bits(0, 4).bits(1, 3).bits(1, 1).bits(0x22, 8).bits(0x20000000, 32).bits(0x90, 8).bits(0, 40).bits(123, 8).bits(3, 2).bits(0, 14)
+  .bits(0, 88).bits(93, 8).ue(0).ue(1).ue(1920).ue(1088).bits(1, 1).ue(0).ue(0).ue(0).ue(4).ue(2).ue(2).ue(4).bits(1, 1).bytes()), 0x80]);
+const info10 = parseHevcSps(hSps);
+check('HEVC header read', info10.width === 1920 && info10.height === 1080 && info10.level === 123 && info10.luma8 === 2 && info10.profile[0] === 0x22 && info10.layers === 2 && info10.nested === 1, JSON.stringify(info10));
+const hVps = Buffer.from([0x40, 1, 9, 9, 0x81]), hPps = Buffer.from([0x44, 1, 7, 7, 0x81]);
+const S4 = Buffer.from([0, 0, 0, 1]), S3 = Buffer.from([0, 0, 1]);
+const hPics = [...Array(30).keys()].map(i => ({ key: i % 10 === 0, nal: Buffer.from([i % 10 === 0 ? 0x26 : 0x02, 1, 0xd0, i + 1, ...Array(500 + i * 13).fill(0x55), 0x80]) }));
+const hevcTs = (from, to, m) => Buffer.concat([m.tables(), ...hPics.slice(from, to).map((p, k) => m.pes(true, Buffer.concat([S4, Buffer.from([0x46, 1, 0x50]), ...(p.key ? [S4, hVps, S4, hSps, S4, hPps] : []), S3, p.nal]), (from + k + 1) * 3000, (from + k) * 3000, p.key))]);
+const hm = new TsMuxer({ audio: false, videoType: 0x24 });
+const hv = convert([hevcTs(0, 10, hm), hevcTs(10, 20, hm), hevcTs(20, 30, hm)], { pauseAfter: [0, 1] });
+check('HEVC: every picture kept, key pictures marked', hv.v.length === 30 && hv.v.every((s, i) => s.data.subarray(4).equals(hPics[i].nal) && s.data.readUInt32BE(0) === hPics[i].nal.length && s.key === hPics[i].key), `${hv.v.length}`);
+const hf = Buffer.from(hv.plan.init), hb = hf.subarray(hf.indexOf('hvcC') + 4);
+check('HEVC: description in the file', hf.includes('hvc1') && hb[0] === 1 && hb[1] === 0x22 && hb[12] === 123 && hb[16] === 0xfd && hb[17] === 0xfa && hb[21] === 0x17 && hb[22] === 3 && hf.includes(hVps) && hf.includes(hSps) && hf.includes(hPps));
+check('HEVC with new settings in between: kept inside the pictures', (() => {
+  const other = Buffer.from([...hPps.subarray(0, 2), 5, 5, 0x81]), m = new TsMuxer({ audio: false, videoType: 0x24 });
+  const b = Buffer.concat([hevcTs(0, 10, m), m.pes(true, Buffer.concat([S4, hVps, S4, hSps, S4, other, S3, hPics[10].nal]), 33000, 33000, true)]);
+  return convert([b]).v.at(-1).data.includes(other);
+})());
+
+const ac3 = i => { const b = Buffer.alloc(1536, i + 1); b.set([0x0b, 0x77, 0, 0, 0x1c, 0x40, 0xe1, 0]); return b; };           // 48 kHz, 384 kbit/s, 5.1
+const ec3 = (i, dep, blocks = 3) => { const n = dep ? 300 : 640, b = Buffer.alloc(n, i + 1), h = ((dep ? 1 : 0) << 14) | (n / 2 - 1); b.set([0x0b, 0x77, h >> 8, h & 255, (blocks << 4) | 0x0f, 0x80]); return b; };
+const dolbyTs = (type, units, per = 1) => { const m = new TsMuxer({ video: false, audioType: type }), out = [m.tables()]; for (let i = 0; i < units.length; i += per) out.push(m.pes(false, Buffer.concat(units.slice(i, i + per)), i * 2880, i * 2880)); return Buffer.concat(out); };
+const boxOf = (f, name) => { const b = Buffer.from(f), i = b.indexOf(name); return i < 0 ? '' : b.subarray(i + 4, i - 4 + b.readUInt32BE(i - 4)).toString('hex'); };
+const A3 = [...Array(24).keys()].map(ac3);
+const d3 = convert([dolbyTs(0x81, A3.slice(0, 12), 2)], {}), d3b = convert([dolbyTs(0x81, A3, 3)], {});
+check('Dolby AC-3: every frame kept', d3.a.length === 12 && d3b.a.length === 24 && d3b.a.every((s, i) => s.data.equals(A3[i]) && s.dur === 1536) && seams(d3b.a) === 0 && d3b.plan.ext === 'm4a');
+check('Dolby AC-3: description', boxOf(d3.plan.init, 'dac3') === '103dc0', boxOf(d3.plan.init, 'dac3'));
+const E = [...Array(10).keys()].map(i => Buffer.concat([ec3(i, false), ec3(i, true)]));
+const de = convert([dolbyTs(0x87, E, 2)]);
+check('Dolby Plus: extra channels stay with their frame', de.a.length === 10 && de.a.every((s, i) => s.data.equals(E[i]) && s.dur === 1536), `${de.a.length}`);
+check('Dolby Plus: description', /^[0-9a-f]{4}200f0200$/.test(boxOf(de.plan.init, 'dec3')), boxOf(de.plan.init, 'dec3'));
+const small6 = [...Array(6).keys()].map(i => Buffer.concat([...Array(6).keys()].map(k => ec3(i * 6 + k, false, 0)))); // one block per frame
+check('Dolby Plus: short frames put together', (() => { const r = convert([dolbyTs(0x87, small6)]); return r.a.length === 6 && r.a.every((s, i) => s.data.equals(small6[i]) && s.dur === 1536); })());
+for (const at of [188 * 9, 188 * 20]) {
+  const m = new TsMuxer({ video: false, audioType: 0x87 }), all = Buffer.concat(E), k = at * 2;
+  const r = convert([Buffer.concat([m.tables(), m.pes(false, all.subarray(0, k), 0, 0)]), Buffer.concat([m.tables(), m.pes(false, all.subarray(k), Math.floor(k / 940 + 1) * 2880, 0)])], { pauseAfter: [0] });
+  check(`Dolby Plus: frames cut in two (${k})`, r.a.length === 10 && r.a.every((s, i) => s.data.equals(E[i])), `${r.a.length}`);
+}
+check('Dolby as private data with a descriptor', (() => {
+  const { pmtStreams: read } = tsLib, es = [0x06, 0xe1, 1, 0xf0, 5, 0x0a, 0, 0x7a, 1, 0, 0x06, 0xe1, 2, 0xf0, 2, 0x59, 0];
+  const s = read(Uint8Array.from([2, 0xb0, 13 + es.length, 0, 1, 0xc1, 0, 0, 0xe1, 0, 0xf0, 0, ...es, 0, 0, 0, 0]), 0);
+  return s.length === 2 && s[0].type === 0x87 && s[1].type === 6;
+})());
+check('sound only from a stream with both', (() => {
+  const p = Remuxer.plan(src.ts[0], null, { sound: true }), r = new Remuxer(p.state);
+  return p.ext === 'm4a' && eq(samplesOf(concat([p.init, ...src.ts.map(x => r.push('v', x, '0')), r.finish()])).samples, flat('a'));
+})());
 // 1920x1080 High profile with cropping, taken from the H.264 specification's rules.
 const hd = parseSps(Uint8Array.from([0x67, 0x64, 0x00, 0x28, 0xac, 0xd9, 0x40, 0x78, 0x02, 0x27, 0xe5, 0xc0, 0x44, 0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x00, 0xf0, 0x3c, 0x60, 0xc6, 0x58]));
 check('size read from a 1080p header', hd.width === 1920 && hd.height === 1080, JSON.stringify(hd));

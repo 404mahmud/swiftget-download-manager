@@ -26,9 +26,9 @@ const run = (name, args, label = name) => new Promise(done => {
 await run('gen-media.mjs', [media]);
 // Every suite has its own Chrome profile and server. On a PC with many cores six at a time is still reliable.
 const jobs = [
-  ['e2e-schedule.mjs', 'alarm'], ['e2e-fixes.mjs'], ['e2e-quick.mjs'], ['e2e-streams.mjs'], ['e2e-schedule.mjs', 'rest'], ['e2e.mjs'], ['e2e-detect.mjs'],
+  ['e2e-schedule.mjs', 'alarm'], ['e2e-fixes.mjs'], ['e2e-quick.mjs'], ['e2e-streams.mjs'], ['e2e-more.mjs', 'sound'], ['e2e-more.mjs', 'rest'], ['e2e-schedule.mjs', 'rest'], ['e2e.mjs'], ['e2e-detect.mjs'],
   ['e2e-live.mjs', 'hls'], ['e2e-live.mjs', 'trouble'], ['e2e-live.mjs', 'dash'], ['test-live.mjs'],
-  ['e2e-manage.mjs'], ['e2e-convert.mjs'], ['e2e-rapid.mjs'], ['test-remux.mjs'], ['test-i18n.mjs'], ['test-tools.mjs'],
+  ['e2e-manage.mjs'], ['e2e-convert.mjs'], ['e2e-rapid.mjs'], ['test-remux.mjs'], ['test-sound.mjs'], ['test-i18n.mjs'], ['test-tools.mjs'],
   ['test-engine.mjs'], ['test-ts.mjs'], ['test-subs.mjs'], ['test-schedule.mjs']
 ];
 await Promise.all(Array.from({ length: os.availableParallelism() >= 16 ? 6 : 3 }).map(async () => {

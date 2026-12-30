@@ -10,7 +10,8 @@ import {
 } from './lib/mp4.js';
 import { LiveCursor, LiveClock } from './lib/live.js';
 import { TsJoiner, looksLikeTs, streamTypeForCodecs } from './lib/ts.js';
-import { pickSubtitles, joinVtt } from './lib/subs.js';
+import { pickSubtitles, joinVtt, toSrt } from './lib/subs.js';
+import { soundInit, soundFragments, readIndex, planSound, soundPiece } from './lib/sound.js';
 import { Remuxer } from './lib/remux.js';
 import { WebmJoiner, joinInits, parseCues, readInit } from './lib/webm.js';
 import { parseChecksum } from './lib/hash.js';
@@ -93,6 +94,30 @@ function emit(type, id, data = {}) {
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// This page stays open as long as Chrome runs, unlike the service worker.
+self.addEventListener('online', () => emit('online', null));
+
+/** Two soft notes, for "everything has finished". */
+async function chime() {
+  const ac = new AudioContext();
+  await ac.resume();
+  const out = ac.createGain();
+  out.gain.value = 0.25;
+  out.connect(ac.destination);
+  [[659.25, 0], [987.77, 0.18]].forEach(([hz, at]) => {
+    const tone = ac.createOscillator(), vol = ac.createGain(), t0 = ac.currentTime + 0.05 + at;
+    tone.frequency.value = hz;
+    vol.gain.setValueAtTime(0, t0);
+    vol.gain.linearRampToValueAtTime(1, t0 + 0.02);
+    vol.gain.exponentialRampToValueAtTime(0.001, t0 + 0.9);
+    tone.connect(vol).connect(out);
+    tone.start(t0);
+    tone.stop(t0 + 1);
+  });
+  setTimeout(() => ac.close(), 1600);
+  return ac.state;
+}
+
 class HttpError extends Error {
   constructor(status, statusText) {
     super(status === 401 ? 'This server asks for a user name and password. Add them in Options, under Site logins, then resume.'
@@ -124,6 +149,29 @@ async function throttle(n, site) {
   if (wait) await sleep(wait);
 }
 
+// A fast server can deliver megabytes at once. With a speed limit they are passed on in
+// small pieces, so the download moves evenly and a new limit counts at once.
+function evenly(reader, site) {
+  let rest = null;
+  return {
+    cancel: () => reader.cancel(),
+    async read() {
+      if (!rest) {
+        const got = await reader.read();
+        if (got.done) return got;
+        rest = got.value;
+      }
+      const limited = opts.speedLimitKB || (site && (opts.siteLimits || {})[site]);
+      let value = rest;
+      if (limited && rest.length > 65536) {
+        value = rest.slice(0, 32768); // a copy: the writer takes the whole buffer away
+        rest = rest.subarray(32768);
+      } else rest = null;
+      return { done: false, value };
+    }
+  };
+}
+
 function fetchOpts(signal, headers = {}) {
   return { headers, credentials: 'include', signal, cache: 'no-store', redirect: 'follow' };
 }
@@ -137,6 +185,17 @@ async function fetchBytes(url, range, signal) {
     return buf.subarray(range.offset, range.offset + range.length);
   }
   return buf;
+}
+
+// Part of a file, from a server that is known to send parts.
+async function fetchPart(url, offset, length, signal) {
+  const r = await fetch(url, fetchOpts(signal, { Range: `bytes=${offset}-${offset + length - 1}` }));
+  if (!r.ok) throw new HttpError(r.status, r.statusText);
+  if (r.status !== 206) {
+    r.body.cancel().catch(() => {});
+    throw fatal('This server cannot send parts of a file, so the sound cannot be saved separately');
+  }
+  return { data: new Uint8Array(await r.arrayBuffer()), total: Number((/\/(\d+)\s*$/.exec(r.headers.get('content-range') || '') || [])[1]) || 0 };
 }
 
 async function fetchText(url, signal) {
@@ -324,6 +383,38 @@ class HttpTask extends BaseTask {
     this.segments = (rec.segments || []).map(s => ({ start: s.start, end: s.end, pos: s.pos, active: false }));
     this.workers = new Set();
     this.finalUrl = rec.finalUrl;
+    this.sources = [rec.url, ...(rec.mirrors || [])]; // the same file at other addresses
+    this.bad = new Set();
+    if (this.sources.length > 1) this.extraPatch.source = null;
+  }
+
+  // Another connection may have moved to the next address already.
+  leave(failed) {
+    if (this.url !== failed) return true;
+    this.switching = this.switching || this.nextSource().finally(() => { this.switching = null; });
+    return this.switching;
+  }
+
+  // Goes on from the next address that has the same file. False when there is none.
+  async nextSource() {
+    this.bad.add(this.url);
+    for (const url of this.sources) {
+      if (this.bad.has(url) || this.stopped) continue;
+      this.bad.add(url);
+      const signal = AbortSignal.any([this.abort.signal, AbortSignal.timeout(30000)]);
+      const read = (at, length) => writerCall('read', this.id, { at, length });
+      const res = await compareWith({ url, size: this.size, segments: this.segments, read, signal }).catch(e => ({ same: false, why: e.message }));
+      if (!res.same) { console.warn(`[${this.id}] mirror not used: ${res.why}`); continue; }
+      this.useSource(url);
+      this.resumable = true;
+      return true;
+    }
+    return false;
+  }
+
+  useSource(url) {
+    this.url = url;
+    this.extraPatch.source = url;
   }
 
   patch() {
@@ -360,20 +451,21 @@ class HttpTask extends BaseTask {
     this.segments = [];
     this.downloaded = 0;
     await writerCall('truncate', this.id, { size: 0 });
-    let resp;
-    try {
-      resp = await this.fetchRange(0, null);
-    } catch (e) {
-      // Refused before any data arrived: the background may hand it to Chrome instead.
-      if (e instanceof HttpError && e.fatal) e.rejected = true;
-      throw e;
+    let resp, problem;
+    for (const url of this.sources) {
+      try {
+        if (url !== this.url) this.useSource(url);
+        resp = await this.firstResponse();
+        break;
+      } catch (e) {
+        if (this.stopped) throw e;
+        this.bad.add(url);
+        // What is wrong with the address itself matters most, unless trying again could help elsewhere.
+        if (!problem || (problem.fatal && !e.fatal)) problem = e;
+      }
     }
+    if (!resp) throw problem;
     const h = resp.headers;
-    const ctype = (h.get('content-type') || '').toLowerCase();
-    if (ctype.startsWith('text/html') && !/\.(html?|xhtml|php|aspx?)$/i.test(this.filename || '')) {
-      resp.body && resp.body.cancel().catch(() => {});
-      throw Object.assign(new Error('The server sent a web page instead of the file (the link may need a login or have expired)'), { fatal: true, rejected: true });
-    }
     const encoded = (h.get('content-encoding') || 'identity').toLowerCase() !== 'identity';
     let size = null;
     if (resp.status === 206) {
@@ -399,6 +491,23 @@ class HttpTask extends BaseTask {
     if (size === 0) return this.complete(0);
     this.spawn(seg, resp);
     this.fill();
+  }
+
+  async firstResponse() {
+    let resp;
+    try {
+      resp = await this.fetchRange(0, null);
+    } catch (e) {
+      // Refused before any data arrived: the background may hand it to Chrome instead.
+      if (e instanceof HttpError && e.fatal) e.rejected = true;
+      throw e;
+    }
+    const ctype = (resp.headers.get('content-type') || '').toLowerCase();
+    if (ctype.startsWith('text/html') && !/\.(html?|xhtml|php|aspx?)$/i.test(this.filename || '')) {
+      resp.body && resp.body.cancel().catch(() => {});
+      throw Object.assign(new Error('The server sent a web page instead of the file (the link may need a login or have expired)'), { fatal: true, rejected: true });
+    }
+    return resp;
   }
 
   spawn(seg, resp) {
@@ -449,14 +558,15 @@ class HttpTask extends BaseTask {
   async runSegment(seg, resp) {
     let attempts = 0;
     while (!this.stopped && !segDone(seg)) {
+      const from = this.url;
       try {
         if (!resp) {
-          const from = seg.start + seg.pos;
-          if (!this.resumable && from > 0) throw fatal('Connection lost and the server does not support resuming');
-          resp = await this.fetchRange(from, seg.end);
+          const at = seg.start + seg.pos;
+          if (!this.resumable && at > 0) throw fatal('Connection lost and the server does not support resuming');
+          resp = await this.fetchRange(at, seg.end);
           if (this.resumable && resp.status !== 206) throw fatal('Server stopped accepting range requests');
         }
-        const reader = resp.body.getReader();
+        const reader = evenly(resp.body.getReader(), this.site);
         resp = null;
         let endedEarly = true;
         for (;;) {
@@ -490,8 +600,13 @@ class HttpTask extends BaseTask {
         if (this.stopped) return;
         attempts++;
         console.warn(`[${this.id}] bytes ${seg.start + seg.pos}-${seg.end}: attempt ${attempts} failed:`, e.message || e);
+        if (this.sources.length > 1 && (e.fatal || attempts > Math.min(1, opts.retries)) && await this.leave(from)) {
+          attempts = 0;
+          continue;
+        }
+        if (this.stopped) return;
         if (e.fatal || attempts > opts.retries) {
-          this.fail(e.message || String(e));
+          this.fail(e.message || String(e), { temporary: !e.fatal });
           return;
         }
         await sleep(Math.min(1000 * 2 ** (attempts - 1), 15000));
@@ -532,7 +647,7 @@ class HttpTask extends BaseTask {
 class StreamTask extends BaseTask {
   constructor(rec) {
     super(rec);
-    this.kind = rec.type; // 'hls' | 'dash'
+    this.kind = rec.type; // 'hls' | 'dash' | 'mp4' (only the sound of a file)
     this.hls = { ...(rec.hls || { total: 0, done: 0, written: 0 }) };
     this.workers = new Set();
     this.results = new Map();
@@ -600,6 +715,10 @@ class StreamTask extends BaseTask {
         if (audioPl.type !== 'media') audioPl = null;
       }
     }
+    if (this.hls.sound) {
+      this.subTracks = [];
+      if (audioPl) [pl, url, audioPl, audioAt] = [audioPl, audioAt, null, null]; // the picture is not needed at all
+    }
     this.checkKeys(pl, audioPl);
     return { pl, audioPl, audioCodecs, videoAt: url, audioAt };
   }
@@ -652,10 +771,29 @@ class StreamTask extends BaseTask {
         const aMap = audioPl.segments[0].map;
         init = mergeInits(vInit, await this.fetchMaybeEncrypted(aMap.url, aMap.range));
       } else {
-        init = cleanInit(vInit);
+        init = this.ownInit(vInit);
       }
     }
-    return this.planTs({ jobs, init, mode, ext: mode === 'ts' || mode === 'tsmerge' ? 'ts' : 'mp4', audioCodecs });
+    return this.planTs({ jobs, init, mode, ext: mode === 'ts' || mode === 'tsmerge' ? 'ts' : this.hls.sound ? 'm4a' : 'mp4', audioCodecs });
+  }
+
+  // Init segment for a file with one source track. With "sound only" the picture is left out.
+  ownInit(raw) {
+    if (!this.hls.sound) return cleanInit(raw);
+    const { init, from } = soundInit(raw);
+    this.soundFrom = from;
+    return init;
+  }
+
+  // Only the sound of an ordinary MP4 file: its index says where the sound is.
+  async planFile() {
+    const sig = this.abort.signal;
+    const { total } = await fetchPart(this.url, 0, 16, sig);
+    if (!total) throw fatal('This server cannot send parts of a file, so the sound cannot be saved separately');
+    const moov = await readIndex(async (at, n) => (await fetchPart(this.url, at, n, sig)).data, total);
+    this.sound = planSound(moov);
+    this.hls.quality = '';
+    return { jobs: this.sound.jobs.map(j => ({ ...j, url: this.url, whole: true })), init: this.sound.init, mode: 'sound', ext: 'm4a' };
   }
 
   // Stores a .ts stream as MP4 when its picture and sound allow it. The choice is made
@@ -666,8 +804,9 @@ class StreamTask extends BaseTask {
     const both = plan.mode === 'tsmerge';
     const live = this.hls.live;
     const going = this.hls.done && (live || this.hls.total === jobs.length);
+    const { sound } = this.hls;
     if (going && this.hls.remux) return { ...plan, mode: 'remux', ext: this.hls.remux.sps ? 'mp4' : 'm4a', joined: both };
-    if (going || opts.tsToMp4 === false) return plan;
+    if (!sound && (going || opts.tsToMp4 === false)) return plan;
     const first = async track => {
       for (const job of jobs.filter(j => j.track === track).slice(0, live ? 3 : 1)) {
         try {
@@ -675,15 +814,18 @@ class StreamTask extends BaseTask {
           job.ready = data;
           return data;
         } catch (e) {
+          if (sound && !live) throw e;
           if (this.stopped || !live) return null; // the download itself reports what is wrong
         }
       }
       return null;
     };
     const [v, a] = await Promise.all([first('v'), both ? first('a') : null]);
+    if (!v && sound) throw new Error('The sound could not be read');
     if (!v || (both && !a)) return plan;
     let found = null;
-    try { found = Remuxer.plan(v, a, { live }); } catch (e) { console.warn('Keeping .ts:', e); }
+    try { found = Remuxer.plan(v, a, { live, sound }); } catch (e) { console.warn('Keeping .ts:', e); }
+    if (!found && sound) throw fatal('This video has no sound that can be saved separately');
     if (!found) return plan;
     this.hls.remux = found.state;
     this.hls.done = 0;
@@ -701,10 +843,11 @@ class StreamTask extends BaseTask {
     const pickMp4 = list => list.filter(r => !/webm/i.test(r.mimeType)).concat(list.filter(r => /webm/i.test(r.mimeType)));
     const videos = pickMp4(mpd.videos);
     const audios = pickMp4(mpd.audios);
-    const video = videos.find(r => r.id === this.hls.videoRep) || videos[0] || null;
-    let audio = this.hls.audioRep === 'none' ? null : (audios.find(r => r.id === this.hls.audioRep) || audios[0] || null);
+    const muxed = this.hls.sound && !audios.length; // sound inside the picture's segments
+    const video = this.hls.sound && !muxed ? null : videos.find(r => r.id === this.hls.videoRep) || videos[0] || null;
+    let audio = this.hls.audioRep === 'none' && !this.hls.sound ? null : (audios.find(r => r.id === this.hls.audioRep) || audios[0] || null);
     if (!video && !audio) throw new Error('Manifest has no playable video or audio');
-    this.subTracks = pickSubtitles(mpd.subs, this.hls.subChoice, opts.subtitles !== false, navigator.language)
+    this.subTracks = this.hls.sound ? [] : pickSubtitles(mpd.subs, this.hls.subChoice, opts.subtitles !== false, navigator.language)
       .map(r => ({ kind: 'dash', id: r.id, rep: r, lang: r.lang, name: r.name, forced: r.forced, duration: mpd.duration }));
     this.hls.videoRep = video ? video.id : null;
     this.hls.audioRep = audio ? audio.id : 'none';
@@ -752,15 +895,16 @@ class StreamTask extends BaseTask {
     } else {
       const rep = video || audio;
       const only = inits.v || inits.a || null;
+      if (muxed && (/webm/i.test(rep.mimeType) || !only)) throw fatal('This video has no sound that can be saved separately');
       if (/webm/i.test(rep.mimeType) || !only) {
         // WebM or one plain file: plain concatenation is already a valid file.
         mode = 'raw';
         init = only;
       } else {
-        init = cleanInit(only);
+        init = this.ownInit(only);
       }
     }
-    const ext = webm ? 'webm' : video ? 'mp4' : 'm4a';
+    const ext = webm ? 'webm' : video && !muxed ? 'mp4' : 'm4a';
     return { jobs, init, mode, ext };
   }
 
@@ -802,13 +946,13 @@ class StreamTask extends BaseTask {
         v: inits.v ? codecSignature(inits.v, mode === 'mp4merge' ? 'vide' : null) : null,
         a: inits.a ? codecSignature(inits.a, mode === 'mp4merge' ? 'soun' : null) : null
       };
-      const merged = mode === 'mp4merge' ? mergeInits(inits.v, inits.a) : cleanInit(inits.v || inits.a);
+      const merged = mode === 'mp4merge' ? mergeInits(inits.v, inits.a) : this.ownInit(inits.v || inits.a);
       const r = reserveDuration(merged);
       init = r.init;
       if (this.hls.done) this.signature = this.hls.signature || this.signature;
       else { this.hls.slots = r.slots; this.hls.signature = this.signature; }
     }
-    return this.planTs({ jobs, init, mode, ext: mode === 'ts' || mode === 'tsmerge' ? 'ts' : 'mp4', audioCodecs });
+    return this.planTs({ jobs, init, mode, ext: mode === 'ts' || mode === 'tsmerge' ? 'ts' : this.hls.sound ? 'm4a' : 'mp4', audioCodecs });
   }
 
   // Init segments repeat for thousands of segments, so keep them.
@@ -836,7 +980,7 @@ class StreamTask extends BaseTask {
 
   async run() {
     if (this.hls.finish) return this.saveRecorded();
-    const plan = this.kind === 'dash' ? await this.planDash() : await this.planHls();
+    const plan = this.kind === 'mp4' ? await this.planFile() : this.kind === 'dash' ? await this.planDash() : await this.planHls();
     // Interleave both tracks by time so players can stream the joined file.
     const live = this.hls.live;
     if (!live) plan.jobs.sort((a, b) => a.time - b.time || (a.track === b.track ? 0 : a.track === 'v' ? -1 : 1));
@@ -1151,7 +1295,7 @@ class StreamTask extends BaseTask {
     await this.closeRecording();
   }
 
-  // Subtitles are small: fetched at the end and saved as .vtt next to the video.
+  // Subtitles are small: fetched at the end and saved next to the video.
   // A failure here never fails the download itself.
   async saveSubtitles() {
     const sig = this.abort.signal;
@@ -1172,7 +1316,8 @@ class StreamTask extends BaseTask {
           for (const seg of s.segments) texts.push(decode(await fetchBytes(seg.url, seg.range, sig)));
         }
         const joined = joinVtt(texts);
-        if (joined.cues) emit('subtitle', this.id, { lang: t.lang, name: t.name, forced: !!t.forced, text: joined.text });
+        const srt = opts.subFormat !== 'vtt';
+        if (joined.cues) emit('subtitle', this.id, { lang: t.lang, name: t.name, forced: !!t.forced, ext: srt ? 'srt' : 'vtt', text: srt ? toSrt(joined.list) : joined.text });
       } catch (e) {
         if (this.stopped) return;
         console.warn('Subtitle track skipped:', t.lang || t.name, e.message);
@@ -1198,11 +1343,14 @@ class StreamTask extends BaseTask {
       return data;
     }
     let data = await fetchBytes(job.url, job.range, signal);
+    if (job.whole && data.length !== job.range.length) throw new Error('Connection closed early');
+    job.size = data.length;
     await throttle(data.length, this.site);
     if (job.key && job.key.method === 'AES-128') {
       const k = await this.key(job.key.uri);
       data = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-CBC', iv: ivForSegment(job) }, k, data));
     }
+    if (this.soundFrom) data = soundFragments(data, this.soundFrom, job.range ? job.range.offset : 0);
     return data;
   }
 
@@ -1211,6 +1359,8 @@ class StreamTask extends BaseTask {
     switch (this.mode) {
       case 'remux':
         return this.remux.push(job.track, data, job.gen);
+      case 'sound':
+        return soundPiece(this.sound, job, data, this.writeIdx + 1);
       case 'webm':
         return this.webm.push(job.track, data, this.writeIdx, !!job.last, this.offset);
       case 'mp4':
@@ -1247,7 +1397,7 @@ class StreamTask extends BaseTask {
       if (this.hls.live) {
         const data = await this.liveSegment(this.jobs[i]);
         if (this.stopped) return;
-        if (data) this.windowBytes += data.length;
+        if (data) this.windowBytes += this.jobs[i].size || data.length;
         this.results.set(i, data);
         this.flushLive();
         this.wake();
@@ -1257,7 +1407,7 @@ class StreamTask extends BaseTask {
       for (;;) {
         try {
           const data = await this.segment(this.jobs[i]);
-          this.windowBytes += data.length;
+          this.windowBytes += this.jobs[i].size || data.length;
           this.results.set(i, data);
           this.flush();
           break;
@@ -1265,7 +1415,7 @@ class StreamTask extends BaseTask {
           if (this.stopped) return;
           attempts++;
           if (e.fatal || attempts > opts.retries) {
-            this.fail(`Segment ${i + 1}/${this.hls.total}: ${e.message}`);
+            this.fail(`Segment ${i + 1}/${this.hls.total}: ${e.message}`, { temporary: !e.fatal });
             this.wake();
             return;
           }
@@ -1373,8 +1523,9 @@ class DashSource {
     this.skew = 0;
     this.sync(date);
     const h = task.hls;
-    this.video = this.pick(mpd.videos, h.videoRep);
-    this.audio = h.audioRep === 'none' ? null : this.pick(mpd.audios, h.audioRep);
+    const muxed = h.sound && !mpd.audios.length;
+    this.video = h.sound && !muxed ? null : this.pick(mpd.videos, h.videoRep);
+    this.audio = h.audioRep === 'none' && !h.sound ? null : this.pick(mpd.audios, h.audioRep);
   }
 
   // Segment names can depend on the time of day, so follow the server's clock, not ours.
@@ -1485,17 +1636,25 @@ async function probe(url, type) {
 // first and last parts we already have.
 
 async function sameFile({ id, url, size, segments, direct }) {
-  const signal = AbortSignal.timeout(30000);
-  const have = segments.filter(s => s.pos > 0);
   const file = await writerCall('file', id, { direct });
+  const read = async (at, n) => new Uint8Array(await file.slice(at, at + n).arrayBuffer());
+  return compareWith({ url, size, segments, read, signal: AbortSignal.timeout(30000) });
+}
+
+async function compareWith({ url, size, segments, read, signal }) {
+  if (!size) return { same: false, why: 'The size of the file is not known' };
+  const have = segments.filter(s => s.pos > 0);
+  if (!have.length) have.push({ start: 0, pos: 0 }); // nothing yet: only the size can be compared
   for (const s of new Set([have[0], have[have.length - 1]])) {
-    const n = Math.min(s.pos, 65536);
+    const n = Math.max(1, Math.min(s.pos, 65536));
     const r = await fetch(url, fetchOpts(signal, { Range: `bytes=${s.start}-${s.start + n - 1}` }));
     if (!r.ok) throw new HttpError(r.status, r.statusText);
     if (r.status !== 206) { r.body.cancel().catch(() => {}); return { same: false, why: 'The new link cannot be continued part-way' }; }
     const m = /\/(\d+)\s*$/.exec(r.headers.get('content-range') || '');
     if (!m || Number(m[1]) !== size) { r.body.cancel().catch(() => {}); return { same: false, why: 'The new link has a file of another size' }; }
-    const [ours, theirs] = (await Promise.all([file.slice(s.start, s.start + n).arrayBuffer(), r.arrayBuffer()])).map(b => new Uint8Array(b));
+    const theirs = new Uint8Array(await r.arrayBuffer());
+    if (!s.pos) continue;
+    const ours = await read(s.start, n);
     if (ours.length !== theirs.length || ours.some((x, i) => x !== theirs[i])) return { same: false, why: 'The new link has a different file' };
   }
   return { same: true };
@@ -1543,13 +1702,15 @@ async function startTask(rec, o) {
     Object.assign(rec, await old.pausing);
     if (tasks.has(rec.id)) return;
   }
-  const task = rec.type === 'hls' || rec.type === 'dash' ? new StreamTask(rec) : new HttpTask(rec);
+  const task = rec.type !== 'http' ? new StreamTask(rec) : new HttpTask(rec);
   tasks.set(rec.id, task);
   try {
     await task.run();
   } catch (e) {
     if (task.stopped && !task.failed) return;
-    task.fail(e.name === 'AbortError' ? 'Aborted' : (e.message || String(e)), e.rejected ? { rejected: true } : {});
+    // A server that does not answer or is busy may do so later; everything else needs the user.
+    const temporary = !e.fatal && (e instanceof HttpError || (e instanceof TypeError && /fetch|network/i.test(e.message)) || e.name === 'TimeoutError');
+    task.fail(e.name === 'AbortError' ? 'Aborted' : (e.message || String(e)), { temporary, ...(e.rejected ? { rejected: true } : {}) });
   }
 }
 
@@ -1593,6 +1754,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return sameFile(msg);
       case 'sniff':
         return sniff(msg.url);
+      case 'chime':
+        return { state: await chime() };
       case 'saveText':
         return writerCall('saveText', 'txt-' + Math.random().toString(36).slice(2), { direct: msg.direct, text: msg.text });
       case 'settings':

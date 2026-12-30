@@ -27,8 +27,10 @@
 - [How to…](#how-to)
   - [Download a video from a page](#download-a-video-from-a-page)
   - [Record a live stream](#record-a-live-stream)
+  - [Save only the sound of a video](#save-only-the-sound-of-a-video)
   - [Download many links at once](#download-many-links-at-once)
   - [Continue after a link has expired](#continue-after-a-link-has-expired)
+  - [Use other addresses of the same file](#use-other-addresses-of-the-same-file)
   - [Check that a file is complete](#check-that-a-file-is-complete)
   - [Download from a server that needs a login](#download-from-a-server-that-needs-a-login)
   - [Schedule downloads](#schedule-downloads)
@@ -51,9 +53,12 @@
 | **Faster downloads** | Splits a file into parts and downloads them at the same time (8 by default, up to 32) |
 | **Pause and resume** | Works even after you close Chrome, if the website supports it |
 | **Video grabber** | Finds video and audio while they play, and lets you pick the quality, sound track and subtitles |
+| **Sound only** | Saves just the sound of a video as an `.m4a` file |
 | **Live recording** | Records live streams to a normal video file |
 | **Queue and scheduler** | Lines up downloads and runs them at the times you choose |
-| **Speed limit** | Keeps downloads from using your whole connection |
+| **Tries again by itself** | Continues when the connection or a busy server is back |
+| **Mirrors** | Goes on from another address when the first one stops working |
+| **Speed limit** | Keeps downloads from using your whole connection, with another limit at certain hours if you like |
 | **Website rules** | A folder, speed limit and number of connections for each website |
 | **File check** | Compares a file with the checksum on the website |
 | **Sorted files** | Puts files into folders such as Video, Music and Documents |
@@ -101,7 +106,7 @@ To see all your downloads, press <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd>, o
 3. Choose the **Quality**, and the **Audio** and **Subtitles** if there are any.
 4. Click **Start download**.
 
-If the picture and sound are sent separately, SwiftGet joins them into one file. Subtitles are saved next to the video as a `.vtt` file.
+If the picture and sound are sent separately, SwiftGet joins them into one file. Subtitles are saved next to the video as an `.srt` file.
 
 Nothing found? See [Troubleshooting](#troubleshooting).
 
@@ -117,6 +122,12 @@ Good to know:
 - The recording also saves itself when the stream ends, when your time limit is reached, or when the connection stays lost for about 10 minutes.
 - If you pause, you usually lose what is broadcast in the meantime.
 - If Chrome crashes, the recording is listed as paused. Right-click it in the manager and choose **Save recording** to keep what you have, or **Resume** to continue.
+
+### Save only the sound of a video
+
+In the download window, set **Save** to **Sound only**. The sound is saved as an `.m4a` file (`.webm` for some streams), exactly as it is in the video.
+
+If the website sends the sound separately, or the video is an ordinary MP4 file, only the sound is downloaded. Otherwise the picture has to be downloaded too. The download window tells you which it is.
 
 ### Download many links at once
 
@@ -139,6 +150,8 @@ Good to know:
 
 3. Check the preview and click **Download**. Up to 1,000 links can be added at a time.
 
+Links that are already in your list are skipped, unless you turn off **Skip links already in your list**.
+
 ### Continue after a link has expired
 
 Some websites give links that only work for a while. To continue instead of starting again:
@@ -147,6 +160,10 @@ Some websites give links that only work for a while. To continue instead of star
 2. Paste a new link to the same file and click **Continue**. Or click **Get it from the page**, and click the download link on the page that opens.
 
 SwiftGet first checks that the new link has the same file. If it doesn't, you can start again with the new one.
+
+### Use other addresses of the same file
+
+Some websites offer a file from several servers, called mirrors. In the download window, click **Add other addresses of this file (mirrors)…** and enter them, one per line. If the first address stops working, SwiftGet checks that the next one has the same file and continues from there.
 
 ### Check that a file is complete
 
@@ -176,6 +193,8 @@ You can schedule a live recording too. It starts at the start time and is saved 
 
 ### Pause, resume and organise downloads
 
+If the connection is lost or a server is busy, SwiftGet tries again by itself: first after a minute, then after longer waits, for about four hours. Click **Stop** to end this.
+
 Everything is in the manager (<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd>):
 
 | To do this | Use |
@@ -184,6 +203,7 @@ Everything is in the manager (<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd>):
 | Pause everything | **Stop all** |
 | Start everything that is paused or queued | **Start queue** |
 | Clear finished downloads from the list | **Delete completed** |
+| Change the order of the queue | Click **Queued** on the left, then right-click a download: **Download first**, **Move up** or **Move down**. Or press <kbd>Alt</kbd>+<kbd>↑</kbd> or <kbd>Alt</kbd>+<kbd>↓</kbd> |
 | Find a download | The search box, or the categories on the left |
 | Rename, redownload, copy the address or move to the queue | Right-click the download |
 
@@ -229,6 +249,12 @@ Click the SwiftGet icon, then **Options**. Click **Save** after making changes.
 | **Connections per download** | More can be faster, but some websites limit it | 8 |
 | **Maximum simultaneous downloads** | The rest wait their turn | 4 |
 | **Speed limit (KB/s)** | Shared by all downloads; 0 means no limit | 0 |
+| **Another speed limit at certain hours** | For example slower while you work | Off |
+| **Try again later by itself** | Continues after a lost connection or a busy server | On |
+| **Warn when a file is already in the list** | Lets you open the file you have instead | On |
+| **One notification when all downloads have finished** | Instead of one for every file. You can also have a sound | Off |
+| **Tell me when there is a new version** | Asks GitHub once a day | On |
+| **Subtitle format** | SRT works in most players; WebVTT keeps colours and positions | SRT |
 | **Ignore media files smaller than (KB)** | Lower it if short clips aren't detected | 300 |
 | **Save .ts streams as MP4** | Turn off to keep streams exactly as they were sent | On |
 
@@ -302,7 +328,9 @@ Please download only what you have the right to, and follow the rules of the web
 
 ## Privacy and permissions
 
-SwiftGet has no account, no adverts and no tracking. Your download list, settings and logins stay in your browser. A login is sent only to the server you entered it for. It contacts only the websites you visit and download from, never a server of its own.
+SwiftGet has no account, no adverts and no tracking. Your download list, settings and logins stay in your browser. A login is sent only to the server you entered it for. It contacts only the websites you visit and download from, and any mirrors you enter.
+
+There is one exception: once a day it asks GitHub for the number of the newest version. Nothing about you or your downloads is sent, but GitHub sees your IP address, as any website does. You can turn this off under **Options → Tell me when there is a new version**.
 
 Chrome shows a broad warning, that it can read and change your data on all websites. This is needed because a download or video can be on any site. SwiftGet uses it to notice downloads, find video, and request files the way the page would.
 
@@ -326,6 +354,8 @@ SwiftGet is plain JavaScript (Manifest V3), with no build step and no dependenci
 | `lib/remux.js` | Turns `.ts` streams into MP4 without re-encoding |
 | `lib/batch.js`, `lib/rules.js`, `lib/logins.js`, `lib/backup.js` | Link patterns, website rules, site logins, backup files |
 | `lib/i18n.js`, `lib/lang/` | Translations |
+| `lib/sound.js` | Takes only the sound out of a video |
+| `lib/queue.js`, `lib/update.js` | Queue order, duplicates and waiting times; the check for a new version |
 | `lib/subs.js`, `lib/schedule.js`, `lib/idb.js`, `lib/util.js` | Subtitles, schedule times, storage, shared helpers and default settings |
 | `*.html`, `ui/` | The popup, manager, options, download, progress, batch and link list windows |
 | `tests/` | Automated tests |
@@ -361,7 +391,7 @@ This runs every offline test against local servers, in about two minutes. To tes
 node tests/live-sites.mjs <this folder> <temp folder>
 ```
 
-Add a pattern such as `"Apple|Mux"` at the end to run only some of these checks.
+Add a pattern such as `"Apple|Mux"` at the end to run only some of these checks. `node tests/live-hevc.mjs` checks HEVC and Dolby with a public test stream.
 
 </details>
 
@@ -378,13 +408,13 @@ Text without a translation is shown in English. `node tests/test-i18n.mjs` check
 <details>
 <summary><b>Publishing a new version</b></summary>
 
-1. Change `version` in `manifest.json`, for example to `1.2.0`, and commit it.
-2. Optionally, write the release notes in `.github/release-notes/v1.2.0.md`. Without that file, GitHub writes a list of changes.
+1. Change `version` in `manifest.json`, for example to `1.3.0`, and commit it.
+2. Optionally, write the release notes in `.github/release-notes/v1.3.0.md`. Without that file, GitHub writes a list of changes.
 3. Push a tag with the same number:
 
 ```
-git tag v1.2.0
-git push origin main v1.2.0
+git tag v1.3.0
+git push origin main v1.3.0
 ```
 
 GitHub then builds `SwiftGet.zip` and publishes the release. It stops if the tag and `manifest.json` don't match.
@@ -394,7 +424,8 @@ GitHub then builds `SwiftGet.zip` and publishes the release. It stops if the tag
 ### Technical limits
 
 - **DRM:** Widevine, PlayReady, FairPlay and SAMPLE-AES streams are refused. Ordinary AES-128 HLS is supported.
-- **MP4 from `.ts` streams** works for H.264 video with AAC or MP3 sound. Streams with other formats, such as HEVC video or Dolby sound, stay `.ts`.
+- **MP4 from `.ts` streams** works for H.264 and HEVC video with AAC, MP3 or Dolby sound (AC-3, E-AC-3). Other formats stay `.ts`. HEVC and Dolby files need a player that supports them, such as VLC.
+- **Sound only** works for streams, and for MP4 files on servers that can send parts of a file. The sound isn't converted, so there is no MP3 option.
 - **WebM** picture and sound can be joined with each other, but not with MP4. Live WebM streams can't be recorded.
 - **On-demand DASH with several periods:** only the first period is downloaded.
 - **Subtitles:** only WebVTT tracks are saved, not TTML/IMSC, `wvtt` inside MP4, or subtitles that are part of the picture.

@@ -171,6 +171,22 @@ $('login-form').addEventListener('submit', async e => {
 });
 showLogins();
 
+// ---------------------------------------------------------------- new version, sound
+
+function showUpdate(u) {
+  if (!u) return;
+  $('update-state').textContent = u.error ? `${t('Could not check for a new version.')} ${tx(u.error)}`
+    : u.available ? t('SwiftGet {version} is available. You have {current}.', { version: u.version, current: u.current })
+    : u.checked ? t('You have the newest version ({current}).', { current: u.current }) : t('You have version {current}.', { current: u.current });
+  if (u.available) $('update-state').append(' ', Object.assign(document.createElement('a'), { href: u.page, target: '_blank', textContent: t('Get it') }));
+}
+send({ cmd: 'getUpdate' }).then(showUpdate);
+$('update-now').addEventListener('click', async () => {
+  $('update-state').textContent = t('Checking…');
+  showUpdate(await send({ cmd: 'checkUpdate' }));
+});
+$('play-sound').addEventListener('click', () => send({ cmd: 'chime' }));
+
 // ---------------------------------------------------------------- backup
 
 $('export').addEventListener('click', async () => {

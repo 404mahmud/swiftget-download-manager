@@ -5,6 +5,8 @@ import { expandPattern, linksFromText } from '../lib/batch.js';
 import { cleanFolder, cleanRules, ruleFor } from '../lib/rules.js';
 import { makeBackup, readBackup } from '../lib/backup.js';
 import { DEFAULT_SETTINGS } from '../lib/util.js';
+import { moveInLine, lineUp, findDuplicate, retryWait, MAX_RETRIES } from '../lib/queue.js';
+import { isNewer } from '../lib/update.js';
 
 let failures = 0;
 const check = (n, ok, x = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} ${n} ${x}`); if (!ok) failures++; };
@@ -30,5 +32,14 @@ const made = makeBackup({ ...DEFAULT_SETTINGS, connections: 9, directSave: true,
 const back = readBackup(JSON.stringify(made));
 check('backup and back', back.settings.connections === 9 && !('directSave' in back.settings) && back.downloads[0].stream.variantUrl === 'https://a.b/v' && !('done' in back.downloads[0].stream));
 check('wrong types ignored', !('connections' in readBackup(JSON.stringify({ app: 'SwiftGet', format: 1, settings: { connections: '9' } })).settings));
+const line = () => 'abcde'.split('').map((id, i) => ({ id, createdAt: i < 2 ? 5 : 5 + i, status: id === 'c' ? 'completed' : 'queued' })); // a and b came at the same moment
+const moved = (ids, to, times = 1) => { const l = line(); for (let i = 0; i < times; i++) moveInLine(l, ids, to); return lineUp(l).map(r => r.id).join(''); };
+check('queue order', moved(['d'], 'up') === 'adbe' && moved(['a'], 'down') === 'bade' && moved(['e'], 'top') === 'eabd' && moved(['a', 'b'], 'bottom') === 'deab', [moved(['d'], 'up'), moved(['a'], 'down'), moved(['e'], 'top'), moved(['a', 'b'], 'bottom')].join());
+check('queue order: several together, stops at the end', moved(['d', 'e'], 'up') === 'adeb' && moved(['d', 'e'], 'up', 9) === 'deab' && moved(['a', 'b'], 'down', 9) === 'deab' && moved(['c'], 'top') === 'abde');
+const list = [{ id: 1, url: 'http://a/f.zip', type: 'http', size: 2e6, filename: 'f.zip', status: 'completed', createdAt: 1 }, { id: 2, url: 'http://a/s', type: 'hls', hls: { live: true }, createdAt: 2 }];
+check('duplicates', findDuplicate(list, { url: 'http://a/f.zip#x' })?.id === 1 && findDuplicate(list, { url: 'http://b/z', filename: 'f.zip', size: 2e6 })?.id === 1);
+check('no duplicates: new contents, live, other file', !findDuplicate(list, { url: 'http://a/f.zip', size: 3e6 }) && !findDuplicate(list, { url: 'http://a/s' }) && !findDuplicate(list, { url: 'http://b/z', filename: 'f.zip', size: 1e6 }));
+check('waiting times', retryWait(0) === 1 && retryWait(5) === 30 && retryWait(11) === 30 && retryWait(MAX_RETRIES) === null);
+check('newer versions', isNewer('1.10.0', '1.9.9') && isNewer('2.0', '1.9.9') && !isNewer('1.2.0', '1.2.0') && !isNewer('1.2', '1.2.0') && !isNewer('1.1.9', '1.2.0'));
 console.log(failures ? `${failures} FAILED` : 'ALL PASSED');
 process.exit(failures ? 1 : 0);

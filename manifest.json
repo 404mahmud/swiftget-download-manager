@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "SwiftGet Download Manager",
   "short_name": "SwiftGet",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Captures browser downloads and accelerates them with multi-connection segmented downloading, pause/resume, queueing and a video grabber.",
   "minimum_chrome_version": "120",
   "icons": {

@@ -1,6 +1,6 @@
 import { pathToFileURL } from 'node:url';
 const EXT = process.argv[2];
-const { joinVtt, pickSubtitles } = await import(pathToFileURL(EXT + '/lib/subs.js').href);
+const { joinVtt, pickSubtitles, toSrt } = await import(pathToFileURL(EXT + '/lib/subs.js').href);
 const { audioFrame } = await import(pathToFileURL(EXT + '/lib/ts.js').href);
 let failures = 0;
 const check = (n, ok, x = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} ${n} ${x}`); if (!ok) failures++; };
@@ -19,6 +19,9 @@ const dup = joinVtt([seg1, seg1]);
 check('identical cues from repeated segments kept once', dup.cues === 2);
 const longH = joinVtt(['WEBVTT\n\n01:02:03.456 --> 01:02:05.000\nx']);
 check('hour timestamps', longH.text.includes('01:02:03.456 --> 01:02:05.000'));
+
+const srt = toSrt(joinVtt(['WEBVTT\n\n00:01.000 --> 00:03.500 line:90%\n<v Anna>Hello <b>there</b> &amp; <c.yellow>you</c>\n\n00:04.000 --> 00:05.000\n<c></c>\n\n01:00:06.000 --> 01:00:07.250\nLine 1\nLine 2 &lt;3']).list);
+check('SRT', srt === '1\n00:00:01,000 --> 00:00:03,500\nHello <b>there</b> & you\n\n2\n01:00:06,000 --> 01:00:07,250\nLine 1\nLine 2 <3\n', JSON.stringify(srt));
 
 const tracks = [{ id: 'a', lang: 'fr', isDefault: true }, { id: 'b', lang: 'en-US' }, { id: 'c', lang: 'en', forced: true }];
 check('auto: browser language wins (not forced)', pickSubtitles(tracks, undefined, true, 'en-GB')[0].id === 'b');

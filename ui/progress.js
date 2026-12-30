@@ -86,7 +86,7 @@ function render() {
   document.title = done ? t(isLive(rec) ? 'Recording saved' : 'Download complete') : `${progressOf(rec) !== null ? Math.floor(progressOf(rec) * 100) + '% ' : ''}${rec.filename}`;
   $('ico').innerHTML = icon(CATEGORY_ICON[rec.category] || 'file');
   $('name').textContent = rec.filename;
-  $('url').textContent = rec.url;
+  $('url').textContent = rec.source ? t('{url} (now from a mirror)', { url: rec.source }) : rec.url;
 
   for (const el of ['details-view', 'bar-wrap', 'segments-view', 'actions-active', 'active']) $(el).hidden = done;
   $('done').hidden = !done;
@@ -111,8 +111,9 @@ function render() {
 
   $('segments-view').hidden = detailsHidden;
   $('toggle').textContent = t(detailsHidden ? 'Show details' : 'Hide details');
+  const later = rec.retryAt ? '<br>' + escapeHtml(statusText(rec)) : '';
   $('status').innerHTML = rec.status === 'error'
-    ? `<span class="err">${escapeHtml(tx(rec.error) || t('Error'))}</span>` : statusText(rec);
+    ? `<span class="err">${escapeHtml(tx(rec.error) || t('Error'))}${later}</span>` : statusText(rec);
   $('size').textContent = rec.size ? formatBytes(rec.size) : t(isLive(rec) ? 'Live stream' : rec.type !== 'http' ? 'Unknown (stream)' : 'Unknown');
   const p = progressOf(rec);
   $('downloaded').textContent = `${formatBytes(rec.downloaded || 0)}${p !== null ? ` (${(p * 100).toFixed(2)}%)` : ''}`;
@@ -128,7 +129,7 @@ function render() {
   bar.firstElementChild.style.width = `${((p || 0) * 100).toFixed(2)}%`;
 
   const running = isActive(rec) || rec.status === 'waiting';
-  $('pause').textContent = t(running ? 'Pause' : 'Resume');
+  $('pause').textContent = t(running ? 'Pause' : rec.retryAt ? 'Try now' : 'Resume');
   $('pause').disabled = rec.status === 'saving' && !(rec.handoff && rec.chromeDownloadId);
   const canFinish = isRecording(rec) || canSaveRecording(rec);
   $('finish').hidden = !canFinish;
@@ -144,7 +145,7 @@ $('pause').addEventListener('click', () => {
 });
 $('finish').addEventListener('click', () => send({ cmd: 'finish', id }));
 $('cancel').addEventListener('click', async () => {
-  if (isActive(rec) || rec.status === 'waiting') await send({ cmd: 'pause', id });
+  if (isActive(rec) || rec.retryAt || rec.status === 'waiting') await send({ cmd: 'pause', id });
   window.close();
 });
 $('toggle').addEventListener('click', () => {

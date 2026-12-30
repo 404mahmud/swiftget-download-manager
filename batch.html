@@ -15,6 +15,7 @@
   #list { flex: 1; min-height: 80px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; margin: 0; padding: 6px 10px 6px 44px; font: 12px/1.6 ui-monospace, Consolas, monospace; }
   #list li { white-space: nowrap; }
   .bottom { display: flex; gap: 8px; align-items: center; }
+  #list li.old { color: var(--fg2); text-decoration: line-through; }
   .bottom .grow { flex: 1; color: var(--fg2); }
   label.chk { display: flex; gap: 6px; align-items: center; }
 </style>
@@ -26,6 +27,7 @@
 <ol id="list"></ol>
 <div class="bottom">
   <span class="grow" id="count"></span>
+  <label class="chk"><input type="checkbox" id="skip" checked> Skip links already in your list</label>
   <label class="chk"><input type="checkbox" id="later"> Add to queue only</label>
   <button id="cancel">Cancel</button>
   <button id="go" class="primary" disabled>Download</button>

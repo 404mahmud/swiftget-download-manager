@@ -11,11 +11,15 @@ let links = [];
 let referrer = '';
 let patterns = [];
 const checked = new Set();
+let known = new Set();      // in the download list already
+
+const chosen = () => [...checked].filter(u => !($('skip').checked && known.has(u)));
 
 function visible() {
   const q = $('filter').value.trim().toLowerCase();
   const t = $('type').value;
   return links.filter(l => {
+    if ($('skip').checked && known.has(l.url)) return false;
     if (q && !(l.url + ' ' + l.text).toLowerCase().includes(q)) return false;
     const name = filenameFromUrl(l.url);
     if (t === 'files') return matchesFileTypes(name, patterns);
@@ -33,7 +37,7 @@ function render() {
     <td title="${escapeHtml(l.url)}">${escapeHtml(l.url)}</td>
     <td class="ext">${escapeHtml(extOf(filenameFromUrl(l.url)).toUpperCase())}</td></tr>`).join('');
   $('all').checked = rows.length > 0 && rows.every(l => checked.has(l.url));
-  $('count').textContent = t('{n} links shown · {s} selected', { n: rows.length, s: checked.size });
+  $('count').textContent = t('{n} links shown · {s} selected', { n: rows.length, s: chosen().length });
 }
 
 $('rows').addEventListener('change', e => {
@@ -48,10 +52,11 @@ $('all').addEventListener('change', e => {
 });
 $('filter').addEventListener('input', render);
 $('type').addEventListener('change', render);
+$('skip').addEventListener('change', render);
 $('cancel').addEventListener('click', () => window.close());
 $('go').addEventListener('click', async () => {
-  if (!checked.size) return;
-  const items = [...checked].map(url => ({ url, referrer, pageUrl: referrer }));
+  if (!chosen().length) return;
+  const items = chosen().map(url => ({ url, referrer, pageUrl: referrer }));
   await send({ cmd: 'addMany', items, start: !$('later').checked });
   window.close();
 });
@@ -65,6 +70,7 @@ $('go').addEventListener('click', async () => {
   document.title = `${t('Download all links')} — ${data.title || ''}`;
   const s = await send({ cmd: 'getSettings' });
   patterns = fileTypePatterns(s && s.settings ? s.settings.fileTypes : '');
+  known = new Set(((await send({ cmd: 'known', urls: links.map(l => l.url) })) || {}).urls);
   if (!visible().length) $('type').value = 'all';
   for (const l of visible()) if ($('type').value === 'files') checked.add(l.url);
   render();

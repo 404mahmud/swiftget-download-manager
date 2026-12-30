@@ -124,6 +124,7 @@ try {
   await ui({ cmd: 'openBatch' });
   const bs = await target('batch.html');
   await js(bs, `(()=>{const e=document.getElementById('text'); e.value='${B}/set/p[08-11].txt\\nsee ${B}/set/one.txt, thanks'; e.dispatchEvent(new Event('input'));})()`);
+  await sleep(500);
   check('batch: preview', (await js(bs, `document.getElementById('list').innerText.trim().split('\\n').length + '|' + document.getElementById('count').textContent`)) === '5|5 links');
   await js(bs, `document.getElementById('go').click()`).catch(() => {});
   const done = await until(async () => { const l = (await ui({ cmd: 'list' })).downloads.filter(x => x.url.includes('/set/')); return l.length === 5 && l.every(x => x.status === 'completed') && l; });
@@ -198,7 +199,7 @@ try {
   for (const p of ['options.html', 'popup.html', 'batch.html', 'dialog.html', 'manager.html']) {
     const s = await page(p);
     await sleep(500);
-    const left = (await js(s, `document.body.innerText`)).split('\n').map(x => x.trim()).filter(x => /[A-Za-z]{4}/.test(x) && !/[\u0980-\u09ff]/.test(x) && !/SwiftGet|English|https?:|\.zip|\.txt|127\.0|Experimented|^Downloads\/|^[A-Z0-9 *]+$/.test(x));
+    const left = (await js(s, `document.body.innerText`)).split('\n').map(x => x.trim()).filter(x => /[A-Za-z]{4}/.test(x) && !/[\u0980-\u09ff]/.test(x) && !/SwiftGet|English|WebVTT|https?:|\.zip|\.txt|127\.0|Experimented|^Downloads\/|^[A-Z0-9 *]+$/.test(x));
     check(`${p} fully in Bengali`, !left.length, left.slice(0, 8).join(' | '));
   }
   const errs = h.logs.filter(l => !/Failed to load resource/.test(l));

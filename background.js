@@ -7,7 +7,9 @@ import {
   isLive, isRecording, canSaveRecording
 } from './lib/util.js';
 import { describeVariant } from './lib/hls.js';
-import { currentWindow, nextChange } from './lib/schedule.js';
+import { currentWindow, nextChange, speedLimitAt, nextSpeedChange } from './lib/schedule.js';
+import { byOrder, lineUp, moveInLine, findDuplicate, retryWait } from './lib/queue.js';
+import { isNewer, latestVersion, RELEASE_PAGE } from './lib/update.js';
 import { setLanguage, t, tx } from './lib/i18n.js';
 import { ruleFor, cleanRules } from './lib/rules.js';
 import { makeBackup, readBackup } from './lib/backup.js';
@@ -43,6 +45,7 @@ const ready = (async () => {
   for (const [id, win] of Object.entries(sess.progressWindows || {})) progressWindows.set(id, win);
   bypassUntil = sess.bypassUntil || 0;
   relinkWait = sess.relinkWait || null;
+  if (sess.tally) tally = sess.tally;
   for (const [key, val] of Object.entries(sess)) {
     if (!key.startsWith('log_')) continue;
     const tabId = Number(key.slice(4));
@@ -51,6 +54,9 @@ const ready = (async () => {
   }
   await reconcile();
   schedulerTick();
+  speedTick();
+  retryTick();
+  watchForUpdates();
 })();
 
 async function reconcile() {
@@ -119,7 +125,7 @@ function savePathFor(rec) {
 
 function freshStream(h) {
   const out = { total: 0, done: 0, written: 0 };
-  for (const k of ['variantUrl', 'audioUrl', 'videoRep', 'audioRep', 'subChoice', 'live', 'from', 'limitMin']) if (h && h[k] !== undefined) out[k] = h[k];
+  for (const k of ['variantUrl', 'audioUrl', 'videoRep', 'audioRep', 'subChoice', 'live', 'from', 'limitMin', 'sound']) if (h && h[k] !== undefined) out[k] = h[k];
   return out;
 }
 
@@ -172,7 +178,7 @@ async function engine(msg) {
 
 function engineOpts() {
   return {
-    speedLimitKB: settings.speedLimitKB, retries: settings.retries, checkpointMs: settings.checkpointMs || 60000, subtitles: settings.subtitles !== false, liveIdleMs: settings.liveIdleMs || 0,
+    speedLimitKB: speedLimitAt(settings), subFormat: settings.subFormat, retries: settings.retries, checkpointMs: settings.checkpointMs || 60000, subtitles: settings.subtitles !== false, liveIdleMs: settings.liveIdleMs || 0,
     tsToMp4: settings.tsToMp4 !== false, hashFiles: !!settings.hashFiles,
     siteLimits: Object.fromEntries((settings.siteRules || []).filter(r => r.speedKB).map(r => [r.site, r.speedKB]))
   };
@@ -239,7 +245,7 @@ chrome.webRequest.onAuthRequired.addListener((details, done) => {
 function schedule() {
   // A live recording cannot wait and may run for hours, so it does not use up a slot.
   let active = [...downloads.values()].filter(r => (r.status === 'connecting' || r.status === 'downloading') && !isLive(r)).length;
-  const waiting = [...downloads.values()].filter(r => r.status === 'waiting').sort((a, b) => a.createdAt - b.createdAt);
+  const waiting = [...downloads.values()].filter(r => r.status === 'waiting').sort(byOrder);
   for (const rec of waiting) {
     if (!isLive(rec) && active >= settings.maxActive) continue;
     startTask(rec);
@@ -262,7 +268,7 @@ function schedulerTick() {
 async function runScheduler() {
   const now = Date.now();
   const w = currentWindow(settings, now);
-  const all = [...downloads.values()];
+  const all = [...downloads.values()].sort(byOrder);
   if (!settings.schedule) {
     for (const rec of all) rec.scheduled = false;
     await chrome.storage.local.remove('schedStarted'); // switching it on again starts afresh
@@ -283,7 +289,7 @@ async function runScheduler() {
         await finishRecording(rec.id);
         continue; // stays marked as scheduled so that no window pops up
       }
-      if (rec.status !== 'completed' && rec.status !== 'error') await toQueue(rec);
+      if (rec.status !== 'completed' && (rec.status !== 'error' || rec.retryAt)) await toQueue(rec);
       rec.scheduled = false;
     }
   }
@@ -295,27 +301,118 @@ async function runScheduler() {
 }
 
 chrome.alarms.onAlarm.addListener(async a => {
-  if (a.name !== 'scheduler') return;
   await ready;
-  schedulerTick();
+  if (a.name === 'scheduler') schedulerTick();
+  else if (a.name === 'speed') speedTick();
+  else if (a.name === 'retry') retryTick();
+  else if (a.name === 'update') lookForUpdate().catch(() => {});
 });
+
+// The speed limit can depend on the time of day: tell the engine when it changes.
+async function speedTick() {
+  const next = nextSpeedChange(settings);
+  if (next === null) await chrome.alarms.clear('speed');
+  else await chrome.alarms.create('speed', { when: next });
+  await tellEngine();
+  broadcast({ type: 'settings', settings });
+}
+
+async function tellEngine() {
+  const ctx = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+  if (ctx.length) await engine({ cmd: 'settings', opts: engineOpts() }).catch(() => {});
+}
+
+// ---------------------------------------------------------------- automatic retry
+// After a lost connection or a busy server the download stays in the list as failed,
+// with the time of the next attempt (retryAt). Refusals such as "not found" do not
+// come here, because waiting would not help.
+
+function planRetry(rec) {
+  if (!settings.retryLater || isLive(rec)) return false;
+  const got = rec.downloaded || 0;
+  if (got > (rec.retryFrom ?? -1)) rec.tries = 0; // it moved on since the last time
+  const wait = retryWait(rec.tries || 0);
+  if (wait === null) return false;
+  rec.tries = (rec.tries || 0) + 1;
+  rec.retryFrom = got;
+  rec.retryAt = Date.now() + wait * (settings.retryUnitMs || 60000);
+  return true;
+}
+
+function noRetry(rec) {
+  delete rec.retryAt;
+  delete rec.tries;
+  delete rec.retryFrom;
+}
+
+async function retryTick(online = false) {
+  const now = Date.now();
+  for (const rec of [...downloads.values()].filter(r => r.retryAt && r.status === 'error').sort(byOrder)) {
+    if (!online && rec.retryAt > now) continue;
+    if (!navigator.onLine) { // does not count as an attempt
+      rec.retryAt = now + 5 * 60000;
+      update(rec, true);
+      continue;
+    }
+    delete rec.retryAt;
+    await resumeDownload(rec.id);
+  }
+  await armRetry();
+}
+
+async function armRetry() {
+  const times = [...downloads.values()].filter(r => r.retryAt && r.status === 'error').map(r => r.retryAt);
+  if (times.length) await chrome.alarms.create('retry', { when: Math.max(Date.now() + 100, Math.min(...times)) });
+  else await chrome.alarms.clear('retry');
+}
+
+// ---------------------------------------------------------------- new versions
+
+async function watchForUpdates() {
+  if (!settings.checkUpdates) return void chrome.alarms.clear('update');
+  if (!(await chrome.alarms.get('update'))) await chrome.alarms.create('update', { delayInMinutes: 5, periodInMinutes: 24 * 60 });
+}
+
+async function lookForUpdate() {
+  const version = await latestVersion(settings.updateUrl);
+  const { update: before } = await chrome.storage.local.get('update');
+  await chrome.storage.local.set({ update: { version, checked: Date.now() } });
+  const news = await updateInfo();
+  broadcast({ type: 'newversion', ...news });
+  if (news.available && settings.notify && !(before && before.version === version)) { // once per version
+    chrome.notifications.create('new-version', {
+      type: 'basic', iconUrl: 'icons/icon128.png',
+      title: t('SwiftGet {version} is available', { version }), message: t('Click to open the download page.')
+    });
+  }
+  return news;
+}
+
+async function updateInfo() {
+  const { update: u } = await chrome.storage.local.get('update');
+  const current = chrome.runtime.getManifest().version;
+  return { current, version: u ? u.version : null, checked: u ? u.checked : null, available: !!u && isNewer(u.version, current), page: RELEASE_PAGE };
+}
 
 async function toQueue(rec) {
   if (isActive(rec) || rec.status === 'waiting') await pauseDownload(rec.id);
   if (!['paused', 'error'].includes(rec.status)) return;
   rec.status = 'queued';
   rec.error = null;
+  noRetry(rec);
   update(rec, true);
 }
 
 function byHand(id) {
   const rec = downloads.get(id);
-  if (rec) rec.scheduled = false;
+  if (!rec) return;
+  rec.scheduled = false;
+  delete rec.tries;
 }
 
 let awake = false;
 function updateAwake() {
-  const want = !!settings.schedAwake && [...downloads.values()].some(r => isRecording(r) || (r.scheduled && (isActive(r) || r.status === 'waiting')));
+  const want = !!settings.schedAwake && [...downloads.values()].some(r => isRecording(r) || (r.scheduled && (isActive(r) || r.status === 'waiting' || r.retryAt)));
   if (want === awake) return;
   awake = want;
   if (want) chrome.power.requestKeepAwake('system');
@@ -340,7 +437,7 @@ async function startTask(rec) {
 }
 
 function createRecord(info) {
-  const type = info.type === 'hls' || info.type === 'dash' ? info.type : 'http';
+  const type = ['hls', 'dash', 'mp4'].includes(info.type) ? info.type : 'http'; // mp4: only the sound of an MP4 file
   let filename = info.filename ? String(info.filename) : filenameFromUrl(info.url);
   filename = sanitizeFilename(ensureExtension(filename, info.mime));
   const rule = ruleFor(settings.siteRules, info.url, info.pageUrl || info.referrer);
@@ -364,7 +461,7 @@ function createRecord(info) {
     connections: Math.max(1, Math.min(32, Number(info.connections) || (rule && rule.connections) || settings.connections)),
     hls: type !== 'http' ? freshStream({
       variantUrl: info.variantUrl || null, audioUrl: info.audioUrl, videoRep: info.videoRep, audioRep: info.audioRep, subChoice: info.subChoice,
-      live: info.live || undefined, from: info.from, limitMin: Number(info.limitMin) || undefined
+      sound: info.sound || undefined, live: info.live || undefined, from: info.from, limitMin: Number(info.limitMin) || undefined
     }) : null,
     direct: !!(settings.directSave && settings.directFolder),
     diskName: null,
@@ -381,6 +478,7 @@ function createRecord(info) {
     ruleId: 1 + Math.floor(Math.random() * 2e9),
     description: info.description || '',
     expected: parseChecksum(info.checksum) ? String(info.checksum).trim() : '',
+    mirrors: type === 'http' ? [...new Set(info.mirrors || [])].filter(u => /^https?:\/\//i.test(u) && u !== info.url).slice(0, 10) : [],
     captured: !!info.captured,
     handoff: false
   };
@@ -405,6 +503,13 @@ async function addDownload(info, startNow, quiet = false) {
 async function pauseDownload(id) {
   const rec = downloads.get(id);
   if (!rec) return;
+  if (rec.status === 'error' && rec.retryAt) {
+    noRetry(rec);
+    rec.status = 'paused';
+    update(rec, true);
+    armRetry();
+    return;
+  }
   if (rec.status === 'waiting' || rec.status === 'queued') {
     rec.status = 'paused';
     update(rec, true);
@@ -433,6 +538,7 @@ async function pauseDownload(id) {
   clearRefererRule(rec);
   update(rec, true);
   schedule();
+  if (!stillBusy()) tally = { done: 0, failed: 0 }; // stopped by hand: no "all finished"
 }
 
 // Ends a live recording and saves what was recorded. Also works on a paused or
@@ -451,6 +557,7 @@ async function finishRecording(id) {
 async function resumeDownload(id) {
   const rec = downloads.get(id);
   if (!rec || !['paused', 'error', 'queued'].includes(rec.status)) return;
+  delete rec.retryAt;
   if (rec.handoff) return resumeInChrome(rec);
   rec.status = 'waiting';
   rec.error = null;
@@ -494,26 +601,53 @@ async function redownload(id) {
     diskName: null, diskPath: null, checkpoint: null, localPath: null, handoff: false, handoffPending: false,
     direct: !!(settings.directSave && settings.directFolder),
     downloaded: 0, segments: [], resumable: null, finalUrl: null, completedAt: null,
-    chromeDownloadId: null, error: null, speed: 0, eta: null, status: 'waiting', check: undefined, checking: false, imported: undefined,
+    chromeDownloadId: null, error: null, speed: 0, eta: null, status: 'waiting', check: undefined, checking: false, imported: undefined, source: undefined,
     hls: rec.type !== 'http' ? freshStream(rec.hls) : null
   });
+  noRetry(rec);
   rec.savePath = savePathFor(rec);
   update(rec, true);
   schedule();
 }
 
-function failRecord(rec, error) {
+// ---------------------------------------------------------------- everything finished
+
+let tally = { done: 0, failed: 0 };
+const stillBusy = () => [...downloads.values()].some(r => isActive(r) || r.status === 'waiting' || (r.status === 'error' && r.retryAt));
+
+function count(what) {
+  tally[what]++;
+  if (stillBusy()) return void chrome.storage.session.set({ tally });
+  const { done, failed } = tally;
+  tally = { done: 0, failed: 0 };
+  chrome.storage.session.remove('tally');
+  if (settings.notifyAll) {
+    chrome.notifications.create('all-done', {
+      type: 'basic', iconUrl: 'icons/icon128.png', silent: !!settings.soundAll,
+      title: t('All downloads have finished'), message: failed ? t('{n} downloaded, {f} failed', { n: done, f: failed }) : t('{n} downloaded', { n: done })
+    });
+  }
+  if (settings.soundAll) engine({ cmd: 'chime' }).catch(() => {});
+  broadcast({ type: 'alldone', done, failed });
+}
+
+function failRecord(rec, error, temporary = false) {
   rec.status = 'error';
   rec.error = error;
   rec.speed = 0;
   rec.eta = null;
   if (rec.hls) delete rec.hls.finish;
   clearRefererRule(rec);
+  const again = temporary && planRetry(rec);
+  if (again) armRetry();
+  else noRetry(rec);
   update(rec, true);
   schedule();
+  if (!again) count('failed');
 }
 
 function markCompleted(rec, item) {
+  noRetry(rec);
   rec.status = 'completed';
   rec.completedAt = Date.now();
   rec.speed = 0;
@@ -529,6 +663,7 @@ function markCompleted(rec, item) {
 
 async function onEngineEvent(msg) {
   await ready;
+  if (msg.type === 'online') return void setTimeout(() => retryTick(true), 3000); // give the network a moment
   const rec = downloads.get(msg.id);
   if (!rec) return;
 
@@ -564,8 +699,8 @@ async function onEngineEvent(msg) {
     if (msg.rejected && rec.type === 'http' && rec.captured && !rec.handoff) {
       if (await handToChrome(rec, msg.error)) return;
     }
-    failRecord(rec, msg.error || 'Download failed');
-    if (settings.notify) {
+    failRecord(rec, msg.error || 'Download failed', !!msg.temporary);
+    if (settings.notify && !rec.retryAt) {
       chrome.notifications.create('err-' + rec.id, {
         type: 'basic', iconUrl: 'icons/icon128.png',
         title: t('Download failed'), message: `${rec.filename}\n${tx(rec.error)}`
@@ -632,7 +767,8 @@ chrome.downloads.onChanged.addListener(async delta => {
       // Keep the id when Chrome can continue the partial file; Resume uses it.
       if (!item || !item.canResume) rec.chromeDownloadId = null;
       failRecord(rec, item && item.error === 'USER_CANCELED' ? "Cancelled in Chrome's download list"
-        : `Chrome's own download also failed (${(item && item.error) || 'interrupted'})`);
+        : `Chrome's own download also failed (${(item && item.error) || 'interrupted'})`,
+      !!item && item.canResume && /^NETWORK_/.test(item.error || ''));
       return;
     }
     failRecord(rec, 'Saving to disk was interrupted. Resume to try again.');
@@ -647,7 +783,7 @@ const sideFiles = new Map(); // data: URL -> path, for subtitle files we save
 async function saveSubtitle(rec, msg) {
   const stem = rec.filename.replace(/\.[a-z0-9]{1,5}$/i, '');
   const tag = sanitizeFilename(msg.lang || msg.name || 'subtitles').replace(/\s+/g, '_');
-  const name = sanitizeFilename(`${stem}.${tag}${msg.forced ? '.forced' : ''}.vtt`);
+  const name = sanitizeFilename(`${stem}.${tag}${msg.forced ? '.forced' : ''}.${msg.ext}`);
   const dir = rec.savePath.includes('/') ? rec.savePath.slice(0, rec.savePath.lastIndexOf('/') + 1) : '';
   try {
     let saved;
@@ -658,7 +794,7 @@ async function saveSubtitle(rec, msg) {
       const bytes = new TextEncoder().encode(msg.text);
       let bin = '';
       for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      const url = 'data:text/vtt;charset=utf-8;base64,' + btoa(bin);
+      const url = `data:${msg.ext === 'srt' ? 'application/x-subrip' : 'text/vtt'};charset=utf-8;base64,${btoa(bin)}`;
       sideFiles.set(url, dir + name);
       await chrome.downloads.download({ url, filename: dir + name, conflictAction: 'uniquify', saveAs: false });
       saved = dir + name;
@@ -765,7 +901,8 @@ function wasPosted(url) {
 
 function onCompleted(rec) {
   updateAwake();
-  if (settings.notify) {
+  count('done');
+  if (settings.notify && !settings.notifyAll) {
     chrome.notifications.create('done-' + rec.id, {
       type: 'basic', iconUrl: 'icons/icon128.png',
       title: rec.check && rec.check.ok === false ? t('The file differs from its checksum') : isLive(rec) ? t('Recording saved') : t('Download complete'), message: rec.filename
@@ -777,6 +914,11 @@ function onCompleted(rec) {
 
 chrome.notifications.onClicked.addListener(async nid => {
   await ready;
+  if (nid === 'new-version') {
+    chrome.tabs.create({ url: RELEASE_PAGE });
+    chrome.notifications.clear(nid);
+    return;
+  }
   const id = nid.replace(/^(done|err)-/, '');
   const rec = downloads.get(id);
   if (rec && rec.status === 'completed' && rec.chromeDownloadId) chrome.downloads.show(rec.chromeDownloadId);
@@ -835,7 +977,7 @@ async function handleDetermining(item, suggest) {
         referrer: item.referrer,
         captured: true
       };
-      if (settings.showDialog) openDialog(info);
+      if (settings.showDialog || (settings.warnDuplicates && findDuplicate(downloads.values(), info))) openDialog(info);
       else addDownload(info, true);
       return;
     }
@@ -869,6 +1011,7 @@ async function relink(id, url, { restart = false, referrer } = {}) {
   rec.finalUrl = null;
   if (referrer) rec.referrer = referrer;
   byHand(id);
+  if (restart) rec.mirrors = []; // they have the old file
   if (restart || rec.handoff) await redownload(id);
   else await resumeDownload(id);
   return { ok: true };
@@ -935,7 +1078,7 @@ async function openPopupWindow(url, width, height) {
 async function openDialog(info) {
   const token = newId();
   await chrome.storage.session.set({ ['dlg_' + token]: info });
-  openPopupWindow(`dialog.html?t=${token}`, 600, 530);
+  openPopupWindow(`dialog.html?t=${token}`, 600, 620);
 }
 
 async function openProgress(id) {
@@ -1360,10 +1503,8 @@ async function applySettings(patch) {
   setLanguage(settings.language);
   for (const [id, title] of MENUS) chrome.contextMenus.update(id, { title: t(title) }, () => chrome.runtime.lastError);
   await chrome.storage.local.set({ settings });
-  chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] }).then(ctx => {
-    if (ctx.length) engine({ cmd: 'settings', opts: engineOpts() }).catch(() => {});
-  });
-  broadcast({ type: 'settings', settings });
+  speedTick();
+  watchForUpdates();
   schedule();
   schedulerTick();
 }
@@ -1378,7 +1519,7 @@ async function importBackup(text) {
     if (r.id && downloads.has(r.id)) continue;
     const rec = createRecord({ ...r.stream, ...r, checksum: r.expected, nameLocked: true });
     Object.assign(rec, {
-      id: r.id || newId(), folder: r.folder, createdAt: r.createdAt || Date.now(), completedAt: r.completedAt,
+      id: r.id || newId(), folder: r.folder, order: r.order ?? undefined, createdAt: r.createdAt || Date.now(), completedAt: r.completedAt,
       status: r.completed ? 'completed' : r.queued ? 'queued' : 'paused', imported: true
     });
     if (r.completed) Object.assign(rec, { downloaded: r.size || 0, localPath: r.localPath, check: r.check });
@@ -1435,16 +1576,44 @@ async function handleCommand(msg, sender) {
     case 'pauseAll':
       for (const rec of [...downloads.values()]) {
         rec.scheduled = false;
+        if (rec.retryAt) { await pauseDownload(rec.id); continue; }
         if (isRecording(rec)) { await finishRecording(rec.id); continue; }
         if (['connecting', 'downloading', 'waiting'].includes(rec.status) || inChrome(rec)) await pauseDownload(rec.id);
       }
       return;
     case 'resumeAll':
-      for (const rec of [...downloads.values()]) {
+      for (const rec of [...downloads.values()].sort(byOrder)) {
         rec.scheduled = false;
         if (['paused', 'queued', 'error'].includes(rec.status)) await resumeDownload(rec.id);
       }
       return;
+    case 'move':
+      for (const rec of moveInLine(downloads.values(), [].concat(msg.id), msg.to)) update(rec);
+      persist(true);
+      return { line: lineUp(downloads.values()).map(r => r.id) };
+    case 'duplicate': {
+      const rec = settings.warnDuplicates && findDuplicate(downloads.values(), msg);
+      if (!rec) return { rec: null };
+      let item = null;
+      if (rec.status === 'completed' && rec.chromeDownloadId) {
+        // The first search makes Chrome look at the disk (at most every 10 seconds), the second has the answer.
+        for (const wait of [300, 0]) {
+          [item] = await chrome.downloads.search({ id: rec.chromeDownloadId }).catch(() => []);
+          if (wait) await new Promise(done => setTimeout(done, wait));
+        }
+      }
+      return { rec, exists: item ? item.exists : null };
+    }
+    case 'known': { // which of these are in the list already?
+      const have = new Set([...downloads.values()].map(r => r.url));
+      return { urls: msg.urls.filter(u => have.has(u)) };
+    }
+    case 'chime':
+      return engine({ cmd: 'chime' });
+    case 'getUpdate':
+      return updateInfo();
+    case 'checkUpdate':
+      return lookForUpdate();
     case 'remove':
       await removeDownloads([].concat(msg.id), !!msg.deleteFile);
       return;

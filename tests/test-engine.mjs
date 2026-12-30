@@ -10,6 +10,7 @@ const files = new Map();      // id -> Buffer
 const events = [];
 const waiters = [];
 let listener = null;
+globalThis.self = { addEventListener() {} };
 globalThis.chrome = {
   runtime: {
     sendMessage: async m => { events.push(m); waiters.forEach(w => w(m)); },

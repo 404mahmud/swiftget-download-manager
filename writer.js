@@ -197,6 +197,24 @@ async function handle(e) {
         result = (await h.fh.getFile()).size;
         break;
       }
+      case 'read': {
+        // Bytes that are already there, while the download goes on.
+        const h = handles.get(id);
+        if (!h) throw new Error('File not open');
+        const { at, length } = e.data;
+        if (h.kind === 'temp') {
+          result = new Uint8Array(length);
+          result = result.subarray(0, h.handle.read(result, { at }));
+        } else {
+          await queue(id, h, async () => {
+            await h.w.close();
+            h.w = await h.fh.createWritable({ keepExistingData: true });
+          });
+          if (h.error) throw h.error;
+          result = new Uint8Array(await (await h.fh.getFile()).slice(at, at + length).arrayBuffer());
+        }
+        break;
+      }
       case 'file': {
         // The finished or paused file itself, for checking it.
         const direct = e.data.direct;

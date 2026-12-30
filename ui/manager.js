@@ -4,7 +4,8 @@ import {
   statusText, isActive, isRecording, canSaveRecording, send, escapeHtml
 } from '../lib/util.js';
 import { icon, CATEGORY_ICON } from './icons.js';
-import { describeSchedule } from '../lib/schedule.js';
+import { describeSchedule, speedLimitAt } from '../lib/schedule.js';
+import { isLinedUp, lineUp, orderOf } from '../lib/queue.js';
 import { getHandle, folderPermission } from '../lib/idb.js';
 import { parseChecksum } from '../lib/hash.js';
 import { t, tx } from '../lib/i18n.js';
@@ -57,6 +58,8 @@ async function action(act, ids = [...selected]) {
   switch (act) {
     case 'add': send({ cmd: 'openDialog', info: {} }); break;
     case 'batch': send({ cmd: 'openBatch' }); break;
+    case 'first': send({ cmd: 'move', id: ids, to: 'top' }); break;
+    case 'up': case 'down': send({ cmd: 'move', id: ids, to: act }); break;
     case 'relink': relinkDialog(ids[0]); break;
     case 'verify': verifyDialog(ids[0]); break;
     case 'resume': if (ids.length) send({ cmd: 'resume', id: ids }); break;
@@ -268,7 +271,7 @@ const FILTERS = [
   { id: 'active', label: 'Downloading', icon: 'download', test: r => isActive(r) || r.status === 'waiting' },
   { id: 'unfinished', label: 'Unfinished', icon: 'unfinished', test: r => r.status !== 'completed' },
   { id: 'finished', label: 'Finished', icon: 'finished', test: r => r.status === 'completed' },
-  { id: 'queued', label: 'Queued', icon: 'queue', test: r => r.status === 'queued' }
+  { id: 'queued', label: 'Queued', icon: 'queue', test: isLinedUp }
 ];
 
 function renderSide() {
@@ -283,6 +286,9 @@ function renderSide() {
 $('side').addEventListener('click', e => {
   const el = e.target.closest('.cat');
   if (!el) return;
+  // The queue is shown in the order it will be downloaded.
+  if (el.dataset.id === 'queued') sort = { key: 'order', dir: 1 };
+  else if (sort.key === 'order') sort = { key: 'createdAt', dir: -1 };
   filter = el.dataset.id;
   selected.clear();
   render();
@@ -297,6 +303,7 @@ function visibleRows() {
   const k = sort.key;
   rows.sort((a, b) => {
     let va = a[k], vb = b[k];
+    if (k === 'order') return (orderOf(a) - orderOf(b)) * sort.dir;
     if (k === 'status') { va = progressOf(a) ?? -1; vb = progressOf(b) ?? -1; }
     if (typeof va === 'string' || typeof vb === 'string') return String(va || '').localeCompare(String(vb || '')) * sort.dir;
     return ((va ?? -1) - (vb ?? -1)) * sort.dir;
@@ -304,7 +311,7 @@ function visibleRows() {
   return rows;
 }
 
-function rowHtml(r) {
+function rowHtml(r, place) {
   const p = progressOf(r);
   const st = r.status;
   const barCls = st === 'completed' ? 'done' : st === 'paused' || st === 'queued' ? 'paused' : st === 'error' ? 'error' : '';
@@ -316,7 +323,7 @@ function rowHtml(r) {
   return `<tr data-id="${r.id}" class="${selected.has(r.id) ? 'sel' : ''}">
     <td class="name" title="${escapeHtml(r.filename)}"><div class="nm">${icon(CATEGORY_ICON[r.category] || 'file', `icon st-${st}`)}<span class="ellipsis">${escapeHtml(r.filename)}</span></div></td>
     <td>${size}</td>
-    <td${statusTitle}><div class="stat"><span class="${st === 'error' || damaged ? 'err' : st === 'completed' ? 'ok' : ''}">${escapeHtml(statusText(r))}</span>${showBar ? `<div class="bar ${barCls}${indet}"><i style="width:${((p || 0) * 100).toFixed(1)}%"></i></div>` : ''}</div></td>
+    <td${statusTitle}><div class="stat"><span class="${st === 'error' || damaged ? 'err' : st === 'completed' ? 'ok' : ''}">${escapeHtml(statusText(r))}${place ? ` · ${place}` : ''}</span>${showBar ? `<div class="bar ${barCls}${indet}"><i style="width:${((p || 0) * 100).toFixed(1)}%"></i></div>` : ''}</div></td>
     <td>${st === 'downloading' ? formatDuration(r.eta) : ''}</td>
     <td>${st === 'downloading' ? formatSpeed(r.speed) : ''}</td>
     <td>${formatDate(r.lastTry || r.createdAt)}</td>
@@ -328,8 +335,10 @@ function render() {
   renderQueued = false;
   renderSide();
   const rows = visibleRows();
+  const line = lineUp(downloads.values());
+  const places = new Map(line.length > 1 ? line.map((r, i) => [r.id, i + 1]) : []); // place in the queue
   for (const id of [...selected]) if (!downloads.has(id)) selected.delete(id);
-  $('rows').innerHTML = rows.map(rowHtml).join('');
+  $('rows').innerHTML = rows.map(r => rowHtml(r, places.get(r.id))).join('');
   $('empty').hidden = rows.length > 0;
   for (const th of document.querySelectorAll('th[data-sort]')) {
     th.classList.toggle('asc', th.dataset.sort === sort.key && sort.dir === 1);
@@ -354,6 +363,7 @@ function renderStatus() {
     <span>${t('Active:')} <b>${active.length}</b></span>
     <span>${t('Waiting:')} <b>${waiting}</b></span>
     <span>${t('Total speed:')} <b>${formatSpeed(speed) || '0 B/s'}</b></span>
+    ${speedLimitAt(settingsCache) ? `<span>${t('Speed limit:')} <b>${formatSpeed(speedLimitAt(settingsCache) * 1024)}</b></span>` : ''}
     <span>${t('Items:')} <b>${all.length}</b></span>
     <span>${t('Selected:')} <b>${selected.size}</b></span>
     ${describeSchedule(settingsCache) ? `<span>${t('Scheduler:')} <b>${escapeHtml(describeSchedule(settingsCache))}</b></span>` : ''}`;
@@ -363,7 +373,7 @@ function updateToolbar() {
   const sel = [...selected].map(id => downloads.get(id)).filter(Boolean);
   const btn = act => document.querySelector(`.toolbar button[data-act="${act}"]`);
   btn('resume').disabled = !sel.some(r => ['paused', 'error', 'queued'].includes(r.status));
-  btn('pause').disabled = !sel.some(r => isActive(r) || r.status === 'waiting');
+  btn('pause').disabled = !sel.some(r => isActive(r) || r.status === 'waiting' || r.retryAt);
   btn('delete').disabled = !sel.length;
 }
 
@@ -412,7 +422,8 @@ $('rows').addEventListener('contextmenu', e => {
   const r = downloads.get(tr.dataset.id);
   const done = r.status === 'completed';
   const canResume = ids.some(id => ['paused', 'error', 'queued'].includes(downloads.get(id)?.status));
-  const canPause = ids.some(id => { const x = downloads.get(id); return x && (isActive(x) || x.status === 'waiting'); });
+  const canPause = ids.some(id => { const x = downloads.get(id); return x && (isActive(x) || x.status === 'waiting' || x.retryAt); });
+  const inLine = ids.some(id => downloads.has(id) && isLinedUp(downloads.get(id)));
   const items = [
     ['open', done ? 'Open' : 'Show progress', done ? 'open' : 'download', true],
     ['folder', 'Open folder', 'folder', done],
@@ -421,6 +432,7 @@ $('rows').addEventListener('contextmenu', e => {
     ['pause', isRecording(r) ? 'Stop and save' : 'Stop', 'pause', canPause],
     ...(ids.some(id => { const x = downloads.get(id); return x && canSaveRecording(x); }) ? [['finish', 'Save recording', 'finished', true]] : []),
     ['queue', 'Move to queue', 'queue', ids.some(id => { const x = downloads.get(id); return x && (isActive(x) || ['waiting', 'paused', 'error'].includes(x.status)); })],
+    ...(inLine ? [['first', 'Download first', 'first', true], ['up', 'Move up', 'up', true], ['down', 'Move down', 'down', true]] : []),
     ['redownload', 'Redownload', 'refresh', ids.length === 1],
     ...(done ? [['verify', 'Check file…', 'check', ids.length === 1]] : [['relink', 'Refresh link…', 'link', ids.length === 1 && !isRecording(r)]]),
     ['rename', 'Rename…', 'doc', ids.length === 1 && !done],
@@ -461,6 +473,10 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (e.key === 'Delete' && selected.size) action('delete');
+  else if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && selected.size) {
+    e.preventDefault();
+    action(e.key === 'ArrowUp' ? 'up' : 'down');
+  }
   else if (e.key === 'Enter' && selected.size) openFile([...selected][0]);
   else if ((e.ctrlKey || e.metaKey) && e.key === 'a') {
     e.preventDefault();
@@ -507,6 +523,19 @@ chrome.runtime.onMessage.addListener(msg => {
   if (msg.type === 'settings') { settingsCache = msg.settings; checkFolder(); renderStatus(); }
   if (msg.type === 'update' && msg.rec && /^PERMISSION/.test(msg.rec.error || '')) checkFolder();
 });
+
+// ------------------------------------------------------------ new version
+
+let newest = null;
+function showUpdate(u) {
+  newest = u;
+  $('update').hidden = !u || !u.available || localStorage.hiddenUpdate === u.version;
+  if (u && u.available) $('update-text').textContent = t('SwiftGet {version} is available. You have {current}.', { version: u.version, current: u.current });
+}
+$('update-get').addEventListener('click', () => chrome.tabs.create({ url: newest.page }));
+$('update-hide').addEventListener('click', () => { localStorage.hiddenUpdate = newest.version; showUpdate(newest); });
+chrome.runtime.onMessage.addListener(msg => { if (msg.type === 'newversion') showUpdate(msg); });
+send({ cmd: 'getUpdate' }).then(showUpdate);
 
 async function load() {
   const res = await send({ cmd: 'list' });

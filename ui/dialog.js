@@ -2,12 +2,13 @@ import './lang.js';
 import { t, tx } from '../lib/i18n.js';
 import {
   CATEGORY_NAMES, categoryFor, filenameFromUrl, sanitizeFilename, ensureExtension, extOf,
-  formatBytes, formatDuration, send, escapeHtml
+  formatBytes, formatDuration, formatDate, statusText, send, escapeHtml
 } from '../lib/util.js';
 import { icon } from './icons.js';
 import { pickSubtitles, subtitleLabel } from '../lib/subs.js';
 import { ruleFor } from '../lib/rules.js';
 import { parseChecksum } from '../lib/hash.js';
+import { linksFromText } from '../lib/batch.js';
 
 const $ = x => document.getElementById(x);
 const token = new URLSearchParams(location.search).get('t');
@@ -74,13 +75,101 @@ function options(sel, list) {
   sel.innerHTML = list.map(o => `<option value="${escapeHtml(o.value)}">${escapeHtml(o.label)}</option>`).join('');
 }
 
+// ---------------------------------------------------------------- in the list already?
+
+let double = null;
+async function checkDouble() {
+  const url = $('url').value.trim();
+  const res = /^https?:/i.test(url) ? await send({ cmd: 'duplicate', url, filename: $('filename').value, size: type === 'http' ? info.size || null : null }) : null;
+  if (url !== $('url').value.trim()) return;
+  double = (res && res.rec) || null;
+  $('dup').hidden = !double;
+  startLabel();
+  if (!double) return;
+  const done = double.status === 'completed', date = formatDate(double.completedAt || double.createdAt);
+  const gone = done && res.exists === false;
+  $('dup-text').textContent = !done ? t('This file is already in your list: {status}.', { status: statusText(double) })
+    : gone ? t('You downloaded this file on {date}, but it has been moved or deleted since.', { date })
+    : t('You already downloaded this file on {date}.', { date });
+  $('dup-go').hidden = gone || (done && !double.chromeDownloadId);
+  $('dup-go').textContent = t(done ? 'Open file' : 'Continue that one');
+}
+
+$('dup-go').addEventListener('click', async () => {
+  if (double.status === 'completed') chrome.downloads.open(double.chromeDownloadId);
+  else {
+    if (['paused', 'error', 'queued'].includes(double.status)) await send({ cmd: 'resume', id: double.id });
+    await send({ cmd: 'openProgress', id: double.id });
+  }
+  window.close();
+});
+
+function startLabel() {
+  const again = !!double && double.status === 'completed';
+  $('start').textContent = t(live ? 'Start recording' : again ? 'Download again' : 'Start download');
+}
+
+// ---------------------------------------------------------------- mirrors
+
+$('add-mirrors').addEventListener('click', () => {
+  $('add-mirrors').hidden = true;
+  $('mirrors-row').hidden = false;
+  $('mirrors').focus();
+});
+function showMirrors() {
+  const open = !!$('mirrors').value.trim() || $('add-mirrors').hidden;
+  const on = type === 'http' && !soundOnly();
+  $('add-mirrors').hidden = !on || open;
+  $('mirrors-row').hidden = !on || !open;
+}
+
+// ---------------------------------------------------------------- sound only
+
+const soundOnly = () => !$('what-row').hidden && $('what').value === 'sound';
+
+// Which rows make sense, and the name's ending, for "Sound only" or not.
+function showWhat() {
+  const sound = soundOnly();
+  showMirrors();
+  if (type === 'http') {
+    $('checksum').disabled = sound;
+    $('size').textContent = info.size && !sound ? formatBytes(info.size) : t('Unknown');
+  }
+  const v = type === 'hls' && stream ? stream.variants[$('quality').value] : null;
+  const apart = type === 'hls' ? !!v && hlsAudioFor(v).length > 0 : type === 'dash' && stream.audios.length > 0; // sound has its own address
+  $('quality-row').hidden = !stream || !(stream.variants || stream.videos).length || (sound && apart);
+  $('subs-row').hidden = live || !subTracks.length || sound || !stream;
+  const none = [...$('audio').options].find(o => o.value === 'none');
+  if (none) none.disabled = sound;
+  if (sound && $('audio').value === 'none') $('audio').selectedIndex = 0;
+  setExt(sound ? (type === 'dash' && apart && /webm/i.test((stream.audios.find(r => r.id === $('audio').value) || {}).mimeType) ? 'webm' : 'm4a') : fullExt);
+  if (sound) note(type === 'http' || apart ? t('Only the sound is downloaded.') : t('The picture is downloaded too, because the sound is inside it, but only the sound is saved.'));
+  else note(joins() ? t('Video and the selected audio track will be joined into one file.') : '');
+}
+
+let fullExt = 'mp4';        // ending when picture and sound are saved
+function joins() {
+  if (!stream) return false;
+  if (type === 'dash') return stream.videos.length > 0 && stream.audios.length > 0;
+  const v = stream.variants[$('quality').value];
+  return !!v && hlsAudioFor(v).length > 0;
+}
+function offerSound(on, ext) {
+  $('what-row').hidden = !on;
+  if (ext) fullExt = ext;
+  showMirrors();
+  if (on) showWhat();
+}
+$('what').addEventListener('change', showWhat);
+$('audio').addEventListener('change', () => { if (soundOnly()) showWhat(); });
+
 // ---------------------------------------------------------------- live streams
 
 let live = false;
 function showLive(res) {
   live = !!(res && res.live);
   $('live-row').hidden = !live;
-  $('start').textContent = t(live ? 'Start recording' : 'Start download');
+  startLabel();
   if (!live) return;
   $('subs-row').hidden = true; // not saved for live streams
   const back = res.dash ? res.window : res.duration;
@@ -92,8 +181,9 @@ function showLive(res) {
     .concat([15, 30, 60, 90, 120, 180, 240, 360].map(m => ({ value: m, label: t('Stop after {time}', { time: m < 60 ? t('{n} minutes', { n: m }) : formatDuration(m * 60).replace(' 0m', '') }) }))));
   $('size').textContent = t('Live stream');
   $('resumable').textContent = t('Can be paused; the missed part is lost');
-  note(t('Recording stops when the stream ends or you press "Stop and save".'));
+  liveNote();
 }
+const liveNote = () => note(t('Recording stops when the stream ends or you press "Stop and save".'));
 
 // ---------------------------------------------------------------- streams
 
@@ -140,10 +230,10 @@ async function onHlsQuality() {
   const res = await send({ cmd: 'probe', url: v.url, type: 'hls', referrer: info.referrer });
   if (res && !res.error && !res.master) {
     if (res.drm) return block(t('This stream is DRM protected and cannot be downloaded.'));
-    setExt(streamExt(res.hasMap));
     $('size').textContent = [t('Unknown (stream)'), t('{n} segments', { n: res.segments }), res.duration ? formatDuration(res.duration) : ''].filter(Boolean).join(' · ');
-    note(tracks.length ? t('Video and the selected audio track will be joined into one file.') : '');
     showLive(res);
+    offerSound(true, streamExt(res.hasMap));
+    if (live) liveNote();
   }
 }
 
@@ -164,9 +254,10 @@ function showDash(res) {
   $('audio-row').hidden = !stream.audios.length;
   $('size').textContent = [t('Unknown (stream)'), res.duration ? formatDuration(res.duration) : ''].filter(Boolean).join(' · ');
   $('resumable').innerHTML = YES();
-  setExt(dashExt());
-  if (stream.videos.length && stream.audios.length) note(t('Video and the selected audio track will be joined into one file.'));
   showLive({ ...res, dash: true });
+  offerSound(stream.videos.length > 0, dashExt());
+  if (!stream.videos.length) setExt(dashExt());
+  if (live) liveNote();
 }
 
 // ---------------------------------------------------------------- probe
@@ -186,6 +277,7 @@ async function probe() {
   applyRule();
   const res = await send({ cmd: 'probe', url, type: type === 'http' ? undefined : type, referrer: info.referrer });
   if (seq !== probeSeq) return;
+  checkDouble();
   if (!res || res.error) {
     $('size').textContent = t('Unknown');
     $('resumable').textContent = '—';
@@ -207,8 +299,9 @@ async function probe() {
     if (res.drm) return block(t('This stream is DRM protected and cannot be downloaded.'));
     $('size').textContent = [t('Unknown (stream)'), t('{n} segments', { n: res.segments })].join(' · ');
     $('resumable').innerHTML = YES();
-    setExt(streamExt(res.hasMap));
     showLive(res);
+    offerSound(true, streamExt(res.hasMap));
+    if (live) liveNote();
     return;
   }
   type = 'http';
@@ -222,6 +315,12 @@ async function probe() {
   if (!nameEdited && !info.nameLocked) {
     setName(ensureExtension(res.filename || filenameFromUrl(res.finalUrl || url), res.mime));
   }
+  // The index of an MP4 file says where its sound is, so the picture need not be fetched.
+  const ext = extOf($('filename').value);
+  const isMp4 = /^(video\/(mp4|quicktime|x-m4v)|application\/mp4)/i.test(res.mime || '') || ['mp4', 'm4v', 'mov'].includes(ext);
+  $('what').value = 'all';
+  offerSound(isMp4 && !!res.resumable, ext || 'mp4');
+  if (info.size) checkDouble();
   if (/text\/html/.test(res.mime || '')) {
     note(t('The server returned a web page, not a file. The link may require you to log in or click through first.'));
   }
@@ -243,8 +342,14 @@ function collect() {
     pageUrl: info.pageUrl || info.referrer || '',
     size: type === 'http' ? info.size || null : null,
     mime: info.mime || '',
-    checksum: type === 'http' ? $('checksum').value.trim() : ''
+    checksum: type === 'http' ? $('checksum').value.trim() : '',
+    mirrors: type === 'http' && !$('mirrors-row').hidden ? linksFromText($('mirrors').value, 10).urls : []
   };
+  if (soundOnly()) {
+    out.sound = true;
+    out.category = catEdited ? out.category : 'Music';
+    if (type === 'http') Object.assign(out, { type: 'mp4', size: null, checksum: '', mirrors: [] });
+  }
   if (type === 'hls' && stream) {
     const v = stream.variants[$('quality').value];
     out.variantUrl = v ? v.url : null;
@@ -255,7 +360,7 @@ function collect() {
     out.audioRep = stream.audios.length ? $('audio').value : 'none';
   }
   if (live && type !== 'http') Object.assign(out, { live: true, from: $('live-from').value, limitMin: Number($('live-limit').value) || null });
-  else if (stream && subTracks.length && type !== 'http') out.subChoice = $('subs').value;
+  else if (stream && subTracks.length && type !== 'http' && !soundOnly()) out.subChoice = $('subs').value;
   return out;
 }
 
@@ -303,7 +408,7 @@ $('url').addEventListener('input', () => {
 });
 $('filename').addEventListener('input', () => { nameEdited = true; if (!catEdited) $('category').value = categoryFor($('filename').value); updateSaveTo(); });
 $('category').addEventListener('change', () => { catEdited = true; updateSaveTo(); });
-$('quality').addEventListener('change', () => { if (type === 'hls' && stream) onHlsQuality(); else if (type === 'dash' && stream) setExt(dashExt()); });
+$('quality').addEventListener('change', () => { if (type === 'hls' && stream) onHlsQuality(); else if (type === 'dash' && stream) { fullExt = dashExt(); showWhat(); } });
 $('start').addEventListener('click', () => submit(true));
 $('later').addEventListener('click', () => submit(false));
 $('cancel').addEventListener('click', () => window.close());
@@ -333,6 +438,7 @@ document.addEventListener('keydown', e => {
   if (info.url) setName(info.filename || filenameFromUrl(info.url));
   applyRule();
   if (info.size) $('size').textContent = formatBytes(info.size);
+  checkDouble();
 
   if (type === 'hls' && info.variants && info.variants.length) {
     showHls({ variants: info.variants.map(v => ({ ...v, label: v.label || [v.resolution && v.resolution.split('x')[1] + 'p', v.bandwidth && (v.bandwidth / 1e6).toFixed(2) + ' Mbps'].filter(Boolean).join(' · ') })), audio: info.audio || [], subtitles: info.subtitles || [] });

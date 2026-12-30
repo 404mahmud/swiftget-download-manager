@@ -2,7 +2,7 @@
 process.env.TZ = 'Europe/London';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-const { currentWindow, nextStart, nextChange, describeSchedule } = await import(pathToFileURL(path.join(process.argv[2], 'lib/schedule.js')).href);
+const { currentWindow, nextStart, nextChange, describeSchedule, speedLimitAt, nextSpeedChange } = await import(pathToFileURL(path.join(process.argv[2], 'lib/schedule.js')).href);
 let failures = 0;
 const check = (n, ok, x = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} ${n} ${x}`); if (!ok) failures++; };
 const S = o => ({ schedule: true, schedStart: '23:00', schedStopOn: true, schedStop: '07:00', schedDays: [0, 1, 2, 3, 4, 5, 6], ...o });
@@ -32,5 +32,9 @@ check('spring clock change: still ends at 07:00 (7 h)', w && new Date(w.end).get
 w = currentWindow(S(), T(2026, 9, 25, 5));
 check('autumn clock change: still ends at 07:00 (9 h)', w && new Date(w.end).getHours() === 7 && w.end - w.start === 9 * 3600e3);
 check('description', /^starts today/.test(describeSchedule(S(), T(2026, 5, 11, 12))) && /^running, stops tomorrow/.test(describeSchedule(S(), T(2026, 5, 11, 23, 5))) && describeSchedule(S({ schedDays: [] })) === 'no days selected');
+const L = { speedLimitKB: 900, speedSched: true, speedFrom: '09:00', speedTo: '18:00', speedSchedKB: 300 };
+check('speed limit by the hour', speedLimitAt(L, T(2026, 5, 11, 12)) === 300 && speedLimitAt(L, T(2026, 5, 11, 20)) === 900 && speedLimitAt({ ...L, speedSchedKB: 0 }, T(2026, 5, 11, 12)) === 0 && speedLimitAt({ ...L, speedSched: false }, T(2026, 5, 11, 12)) === 900);
+check('speed limit: next change', same(nextSpeedChange(L, T(2026, 5, 11, 12)), T(2026, 5, 11, 18)) && same(nextSpeedChange(L, T(2026, 5, 11, 20)), T(2026, 5, 12, 9)) && nextSpeedChange({ ...L, speedSched: false }) === null);
+check('speed limit over midnight', speedLimitAt({ ...L, speedFrom: '22:00', speedTo: '06:00' }, T(2026, 5, 11, 3)) === 300);
 console.log(failures ? `${failures} FAILED` : 'ALL PASSED');
 process.exit(failures ? 1 : 0);
